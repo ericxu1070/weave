@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vault graph</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,600;14..32,700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+<style>
+/* Colors: baked from the Omarchy theme at export time by weave.py (theme_css). */
+/*THEME*/
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--label); font: 400 14px/1.45 "Inter", "IBM Plex Sans", system-ui, sans-serif;
+       -webkit-font-smoothing: antialiased; display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 16px 20px; border-bottom: 1px solid var(--separator); }
+.titles { min-width: 0; flex: 1 1 260px; }
+h1 { margin: 0; font-size: 24px; font-weight: 700; line-height: 1.15; letter-spacing: -0.019em; }
+.sub { margin: 4px 0 0; color: var(--label-2); font-size: 13px; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+input[type=search] { font: inherit; color: var(--label); background: var(--fill); border: 0; border-radius: 999px;
+       height: 32px; padding: 0 16px; width: 240px; max-width: 100%; outline: none; }
+input[type=search]::placeholder { color: var(--label-3); }
+input[type=search]:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--tint); outline-offset: 2px; }
+.seg { display: inline-flex; background: var(--fill); border-radius: 999px; padding: 2px; }
+.seg button { font: 600 13px/1 inherit; font-family: inherit; color: var(--label); background: transparent; border: 0;
+       border-radius: 999px; height: 28px; padding: 0 14px; cursor: pointer; transition: background-color .15s, transform .2s; }
+.seg button:hover { background: var(--fill); }
+.seg button:active { transform: scale(.97); transition-duration: 0s; }
+.seg button[aria-pressed=true] { background: var(--thumb); box-shadow: 0 0 0 .5px rgb(0 0 0 / .08), 0 1px 2px rgb(0 0 0 / .12); }
+.legend { display: flex; gap: 12px; color: var(--label-2); font-size: 12px; align-items: center; }
+.legend span { display: inline-flex; align-items: center; gap: 4px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.bar { width: 16px; height: 2px; background: var(--tint); display: inline-block; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; min-height: 0; }
+#graph { min-width: 0; min-height: 0; position: relative; }
+svg { width: 100%; height: 100%; display: block; cursor: grab; }
+svg:active { cursor: grabbing; }
+aside { border-left: 1px solid var(--separator); background: var(--bg-recessed); overflow-y: auto; padding: 20px; min-width: 0; }
+aside h2 { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.2; letter-spacing: -0.015em; overflow-wrap: anywhere; }
+.path { margin: 4px 0 12px; color: var(--label-2); font-size: 12px; overflow-wrap: anywhere; }
+.meta { margin: 0 0 16px; font-size: 13px; }
+.open { display: inline-flex; align-items: center; height: 32px; padding: 0 16px; border-radius: 999px; background: var(--tint);
+        color: var(--on-tint); font-weight: 600; font-size: 13px; text-decoration: none; transition: filter .15s, transform .2s; }
+.open:hover { filter: brightness(1.08); }
+.open:active { transform: scale(.97); transition-duration: 0s; }
+.group { margin-top: 20px; }
+.group h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+.group h3 small { color: var(--label-2); font-weight: 400; }
+.row { display: block; width: 100%; text-align: left; font: inherit; color: var(--label); background: transparent; border: 0;
+       border-radius: 10px; padding: 6px 8px; margin: 0 -8px; width: calc(100% + 16px); cursor: pointer; overflow-wrap: anywhere;
+       transition: background-color .15s, transform .2s; }
+.row:hover { background: var(--fill); }
+.row:active { background: var(--fill-pressed); transform: scale(.99); transition-duration: 0s; }
+.empty { color: var(--label-2); margin: 0; }
+.hint { color: var(--label-2); font-size: 12px; margin-top: 16px; }
+text { font: 400 11px "Inter", system-ui, sans-serif; fill: var(--label); pointer-events: none; paint-order: stroke;
+       stroke: var(--bg); stroke-width: 3px; }
+text.on { fill: var(--label); font-weight: 600; }
+@media (max-width: 720px) {
+  body { overflow: auto; grid-template-rows: auto auto; }
+  header { padding: 16px; }
+  main { grid-template-columns: minmax(0, 1fr); }
+  #graph { height: 60vh; }
+  aside { border-left: 0; border-top: 1px solid var(--separator); padding: 16px; }
+  input[type=search] { width: 100%; }
+  .tools { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="titles">
+    <h1>Vault graph</h1>
+    <p class="sub" id="sub"></p>
+  </div>
+  <div class="tools">
+    <input type="search" id="q" placeholder="Find a note" list="names" aria-label="Find a note">
+    <datalist id="names"></datalist>
+    <div class="seg" role="group" aria-label="Edges shown">
+      <button id="all" aria-pressed="true">All links</button>
+      <button id="typed" aria-pressed="false">Typed only</button>
+    </div>
+    <div class="legend" aria-hidden="true">
+      <span><i class="dot" style="background:var(--label-2)"></i>Note</span>
+      <span><i class="dot" style="background:var(--cat-1)"></i>Person</span>
+      <span><i class="dot" style="background:var(--cat-2)"></i>Deadline</span>
+      <span><i class="bar"></i>Typed link</span>
+    </div>
+  </div>
+</header>
+<main>
+  <div id="graph"><svg aria-label="Note graph"></svg></div>
+  <aside id="panel" aria-live="polite"></aside>
+</main>
+<script>
+const DATA = /*DATA*/null;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const byId = new Map(DATA.nodes.map(n => [n.id, n]));
+const plain = t => t === "links" || t === "related";  // hand-written links; everything else is a weave type
+const typedCount = DATA.edges.filter(e => !plain(e.type)).length;
+const fmt = new Intl.NumberFormat("en-US");
+document.getElementById("sub").textContent =
+  `${fmt.format(DATA.nodes.length)} notes, ${fmt.format(DATA.edges.length)} links, ${fmt.format(typedCount)} of them typed. Built\u00a0${DATA.built.replace(/-/g, "\u2011")}.`;
+document.getElementById("names").innerHTML = DATA.nodes.map(n => `<option value="${n.id.replace(/"/g, "&quot;")}">`).join("");
+
+const nb = new Map(DATA.nodes.map(n => [n.id, []]));
+for (const e of DATA.edges) {
+  nb.get(e.source).push([e.type, e.target]);
+  nb.get(e.target).push([DATA.inverse[e.type], e.source]);
+}
+const color = n => n.kind === "person" ? css("--cat-1") : n.kind === "deadline" ? css("--cat-2") : css("--label-2");
+const radius = n => 3 + Math.sqrt(n.degree) * 1.4;
+let labelled = new Set();  // filled once the layout settles: the biggest hubs whose labels don't overlap
+
+const svg = d3.select("svg"), root = svg.append("g");
+const nodes = DATA.nodes.map(n => ({ ...n })), links = DATA.edges.map(e => ({ ...e }));
+const link = root.append("g").selectAll("line").data(links).join("line");
+const node = root.append("g").selectAll("circle").data(nodes).join("circle")
+  .attr("r", radius).attr("cursor", "pointer").on("click", (ev, d) => { ev.stopPropagation(); select(d.id); });
+node.append("title").text(d => d.id);
+const label = root.append("g").selectAll("text").data(nodes).join("text").text(d => d.id).attr("dy", d => -radius(d) - 4).attr("text-anchor", "middle");
+
+let mode = "all", selected = null;
+function paint() {
+  const near = selected ? new Set([selected, ...nb.get(selected).map(x => x[1])]) : null;
+  const shown = e => mode === "all" || !plain(e.type);
+  link.attr("stroke", e => plain(e.type) ? css("--separator") : css("--tint"))
+      .attr("stroke-width", e => plain(e.type) ? 1 : 2)
+      .attr("stroke-opacity", e => !shown(e) ? 0 : !near ? 1
+            : (e.source.id === selected || e.target.id === selected) ? 1 : .15);
+  node.attr("fill", color).attr("stroke", d => d.id === selected ? css("--tint") : "none").attr("stroke-width", 2)
+      .attr("opacity", d => (near && !near.has(d.id)) ? .2 : d.superseded ? .5 : 1);
+  label.attr("class", d => d.id === selected ? "on" : null)
+       .attr("display", d => (near ? near.has(d.id) : labelled.has(d.id)) ? null : "none");
+}
+
+const sim = d3.forceSimulation(nodes)
+  .force("link", d3.forceLink(links).id(d => d.id).distance(e => plain(e.type) ? 50 : 40).strength(.3))
+  .force("charge", d3.forceManyBody().strength(-60))
+  .force("x", d3.forceX().strength(d => d.degree ? .04 : .2)).force("y", d3.forceY().strength(d => d.degree ? .04 : .2))
+  .on("tick", () => {
+    link.attr("x1", d => d.source.x).attr("y1", d => d.source.y).attr("x2", d => d.target.x).attr("y2", d => d.target.y);
+    node.attr("cx", d => d.x).attr("cy", d => d.y);
+    label.attr("x", d => d.x).attr("y", d => d.y);
+  });
+sim.on("end", settle);
+function settle() {
+  const boxes = [];
+  labelled = new Set();
+  label.attr("display", null);
+  for (const d of [...nodes].sort((a, b) => b.degree - a.degree).slice(0, 20)) {
+    const b = label.filter(x => x === d).node().getBBox();
+    if (boxes.some(o => b.x < o.x + o.width + 4 && o.x < b.x + b.width + 4 && b.y < o.y + o.height + 4 && o.y < b.y + b.height + 4)) continue;
+    boxes.push(b);
+    labelled.add(d.id);
+    if (labelled.size === 8) break;
+  }
+  paint();
+  if (!fitted) fit();
+}
+node.call(d3.drag()
+  .on("start", (ev, d) => { if (!ev.active) sim.alphaTarget(.2).restart(); d.fx = d.x; d.fy = d.y; })
+  .on("drag", (ev, d) => { d.fx = ev.x; d.fy = ev.y; })
+  .on("end", (ev, d) => { if (!ev.active) sim.alphaTarget(0); d.fx = d.fy = null; }));
+// Labels keep their 11px size at any zoom, so they stay readable on a phone.
+const zoom = d3.zoom().scaleExtent([.2, 6]).on("zoom", ev => {
+  root.attr("transform", ev.transform);
+  label.style("font-size", `${11 / ev.transform.k}px`).style("stroke-width", `${3 / ev.transform.k}px`)
+       .attr("dy", d => -(radius(d) + 4 / ev.transform.k));
+});
+svg.call(zoom).on("click", () => select(null));
+let fitted = false;
+function fit() {  // whole graph, labels included, inside the view with a 24px margin
+  const { width, height } = svg.node().getBoundingClientRect();
+  const b = root.node().getBBox(), k = Math.min(2, (width - 48) / b.width, (height - 48) / b.height);
+  svg.call(zoom.transform, d3.zoomIdentity.translate(width / 2 - (b.x + b.width / 2) * k, height / 2 - (b.y + b.height / 2) * k).scale(k));
+  fitted = true;
+}
+svg.call(zoom.transform, d3.zoomIdentity.translate(svg.node().clientWidth / 2, svg.node().clientHeight / 2).scale(.6));
+
+const panel = document.getElementById("panel");
+const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+function select(id) {
+  selected = id;
+  paint();
+  if (!id) {
+    panel.innerHTML = `<p class="empty">Select a note to see what it connects to, by type.</p>
+      <p class="hint">Typed links come from frontmatter (uses, extends, applies-to, people, deadlines). Reverse names like used-by are implied.</p>`;
+    return;
+  }
+  const n = byId.get(id), groups = new Map();
+  for (const [t, o] of nb.get(id)) (groups.get(t) || groups.set(t, new Set()).get(t)).add(o);
+  const rank = t => ["links", "linked-from"].includes(t) ? 2 : t === "related" ? 1 : 0;
+  const order = [...groups.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  const meta = n.kind === "deadline" ? `Due ${n.due}, ${n.state}` : n.kind === "person" ? "Person" : "";
+  const url = `obsidian://open?vault=${encodeURIComponent(DATA.vault)}&file=${encodeURIComponent(n.path.replace(/\.md$/, ""))}`;
+  panel.innerHTML = `<h2>${esc(id)}</h2><p class="path">${esc(n.path)}${n.superseded ? " · superseded" : ""}</p>
+    ${meta ? `<p class="meta">${esc(meta)}</p>` : ""}<a class="open" href="${url}">Open in Obsidian</a>
+    ${order.map(t => `<div class="group"><h3>${t} <small>${groups.get(t).size}</small></h3>
+      ${[...groups.get(t)].sort().map(o => `<button class="row" data-id="${esc(o)}">${esc(o)}</button>`).join("")}</div>`).join("")
+    || `<p class="hint">No links yet.</p>`}`;
+  panel.querySelectorAll(".row").forEach(b => b.onclick = () => focusNode(b.dataset.id));
+}
+function focusNode(id) {
+  const d = nodes.find(n => n.id === id);
+  if (!d) return;
+  select(id);
+  const { width, height } = svg.node().getBoundingClientRect();
+  svg.transition().duration(matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 280)
+     .call(zoom.transform, d3.zoomIdentity.translate(width / 2 - d.x * 1.6, height / 2 - d.y * 1.6).scale(1.6));
+}
+const q = document.getElementById("q");
+q.addEventListener("change", () => {
+  const v = q.value.trim().toLowerCase();
+  const hit = DATA.nodes.find(n => n.id.toLowerCase() === v) || DATA.nodes.find(n => n.id.toLowerCase().includes(v));
+  if (hit) focusNode(hit.id);
+});
+for (const [id, m] of [["all", "all"], ["typed", "typed"]]) {
+  document.getElementById(id).onclick = () => {
+    mode = m;
+    document.querySelectorAll(".seg button").forEach(b => b.setAttribute("aria-pressed", b.id === id));
+    paint();
+  };
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape") select(null); });
+select(null);
+if (matchMedia("(prefers-reduced-motion: reduce)").matches) { sim.stop(); sim.tick(300); sim.on("tick")(); settle(); }
+</script>
+</body>
+</html>

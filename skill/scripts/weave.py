@@ -7,23 +7,37 @@ JSON; this script validates every claim against the files and is the only thing 
   weave.py candidates [-n N]   unlinked, related-looking note pairs (prints them, saves state)
   weave.py entities           list people and deadline nodes
   weave.py apply              apply links.json, entities.json, suggestions.json from the state dir
-  weave.py report             write the morning report
+  weave.py report             write the morning report (and refresh the graph export)
   weave.py undo ID            reverse one ledger entry
+  weave.py stats              accept, undo, and hand-removal rates per relation
+  weave.py graph              export graph.json and graph.html, print hubs and communities
+  weave.py query node NAME    every edge of one note, typed, with inverse names
+  weave.py query path A B     shortest chain of links between two notes
+  weave.py query search TEXT  notes closest to TEXT, each with its typed neighbors
 """
 import argparse
 import datetime as dt
+import difflib
+import hashlib
 import json
 import math
+import os
 import re
+import shutil
 import sys
 import tomllib
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from itertools import combinations
 from pathlib import Path
 
 ROOT = Path.cwd()
 TODAY = dt.date.today().isoformat()
 RELATIONS = ("uses", "extends", "contradicts", "applies-to", "people", "deadlines")
+# Every edge type in the graph and the name it reads as from the other end (Breadcrumbs-style implied edges).
+INVERSE = {"related": "related", "uses": "used-by", "extends": "extended-by", "contradicts": "contradicted-by",
+           "applies-to": "applied-in", "people": "involved-in", "deadlines": "deadline-of",
+           "superseded-by": "supersedes", "links": "linked-from"}
+TYPED = tuple(k for k in INVERSE if k != "links")
 PERSON_ROLES = ("faculty", "instructor", "ta", "staff", "advisor", "collaborator", "recruiter", "admissions")
 LINK = re.compile(r"\[\[([^\]|#]+)")
 WORD = re.compile(r"[a-z][a-z0-9]{2,}")
@@ -41,8 +55,10 @@ def config():
     c.setdefault("max_links", 10)
     c.setdefault("hub_degree", 25)
     c.setdefault("evidence", ["memory.md"])
+    c.setdefault("embed_model", "BAAI/bge-small-en-v1.5")  # "" = TF-IDF only
     c["state"] = ROOT / c["state"]
-    c["state"].mkdir(parents=True, exist_ok=True)
+    c["cache"] = c["state"] / "cache"  # derived files: embeddings, graph.json, graph.html
+    c["cache"].mkdir(parents=True, exist_ok=True)
     return c
 
 
@@ -148,43 +164,106 @@ def shape(name):
     return re.sub(r"\b(?:[A-Z]{2,4} ?\d+[A-Z]?|\d+)\b", "", name).split()
 
 
-def tfidf(notes):
+def clean_bodies(notes):
+    """Note bodies without template boilerplate (lines found in 3+ notes)."""
     lines = Counter(l.strip() for d in notes.values() for l in set(d["body"].split("\n")) if len(l.strip()) > 8)
-    bodies = {n: "\n".join(l for l in d["body"].split("\n") if lines[l.strip()] < 3) for n, d in notes.items()}
+    return {n: "\n".join(l for l in d["body"].split("\n") if lines[l.strip()] < 3) for n, d in notes.items()}
+
+
+def tfidf(notes, bodies=None):
+    bodies = bodies or clean_bodies(notes)
     toks = {n: [w for w in WORD.findall(b.lower()) if w not in STOP] for n, b in bodies.items()}
     df = Counter(w for ws in toks.values() for w in set(ws))
     N = len(notes)
     vecs = {}
     for n, ws in toks.items():
-        tf = Counter(w for w in ws if 2 <= df[w] <= 0.3 * N)
+        tf = Counter(w for w in ws if 2 <= df[w] <= max(2, 0.3 * N))
         v = {w: (1 + math.log(k)) * math.log(N / df[w]) for w, k in tf.items()}
         s = math.sqrt(sum(x * x for x in v.values())) or 1
         vecs[n] = {w: x / s for w, x in v.items()}
     return vecs
 
 
+def need_fastembed(c):
+    """Re-run this command under `uv run --with fastembed` when the model is on but the package is missing."""
+    if not c["embed_model"]:
+        return
+    try:
+        import fastembed  # noqa: F401
+    except ImportError:
+        if shutil.which("uv") and not os.environ.get("WEAVE_IN_UV"):
+            os.environ["WEAVE_IN_UV"] = "1"
+            os.execvp("uv", ["uv", "run", "-q", "--with", "fastembed", "python3", __file__, *sys.argv[1:]])
+
+
+def embed_model(c):
+    from fastembed import TextEmbedding
+    return TextEmbedding(c["embed_model"], cache_dir=str(Path("~/.cache/weave").expanduser()))
+
+
+def embeddings(c, notes, bodies):
+    """Unit vectors per note from a local embedding model, cached by content hash; None if unavailable."""
+    try:
+        import fastembed  # noqa: F401
+    except ImportError:
+        return None
+    if not c["embed_model"]:
+        return None
+    path = c["cache"] / "embeddings.json"
+    cache = json.loads(path.read_text()) if path.exists() else {}
+    if cache.get("model") != c["embed_model"]:
+        cache = {"model": c["embed_model"], "notes": {}}
+    texts = {n: f"{n}\n{bodies[n]}"[:4000] for n in notes}
+    h = {n: hashlib.sha1(t.encode()).hexdigest()[:12] for n, t in texts.items()}
+    todo = [n for n in notes if cache["notes"].get(n, {}).get("h") != h[n]]
+    if todo:
+        for n, v in zip(todo, embed_model(c).embed([texts[n] for n in todo])):
+            cache["notes"][n] = {"h": h[n], "v": [round(float(x), 5) for x in v]}
+    cache["notes"] = {n: cache["notes"][n] for n in notes}
+    path.write_text(json.dumps(cache))
+    return {n: e["v"] for n, e in cache["notes"].items()}
+
+
+def dot(u, v):
+    return sum(x * y for x, y in zip(u, v))
+
+
+def similarity(c, notes):
+    """Pair scorer: TF-IDF cosine (shared specific words), plus embedding cosine (shared meaning) when available."""
+    bodies = clean_bodies(notes)
+    vecs = tfidf(notes, bodies)
+    emb = embeddings(c, notes, bodies)
+
+    def tf(a, b):
+        va, vb = vecs[a], vecs[b]
+        if len(va) > len(vb):
+            va, vb = vb, va
+        return sum(x * vb.get(w, 0) for w, x in va.items())
+    if emb:
+        return "embeddings + tf-idf", lambda a, b: dot(emb[a], emb[b]) + tf(a, b)
+    return "tf-idf", tf
+
+
 def candidates(c, n):
     notes = load_notes(c)
     adj = graph(notes)
     hubs = {k for k, v in adj.items() if len(v) > c["hub_degree"]}
-    vecs = tfidf(notes)
+    method, sim = similarity(c, notes)
+    floor, bonus = (0.05, 1.2) if method == "tf-idf" else (0.80, 1.05)
     tried = {tuple(e["pair"]) for e in ledger(c) if e.get("kind") == "judged"}
     scored = []
     for a, b in combinations(sorted(notes), 2):
         if b in adj[a] or (a, b) in tried or (adj[a] - hubs) & (adj[b] - hubs) or shape(a) == shape(b):
             continue
-        va, vb = vecs[a], vecs[b]
-        if len(va) > len(vb):
-            va, vb = vb, va
-        s = sum(x * vb.get(w, 0) for w, x in va.items())
+        s = sim(a, b)
         if notes[a]["rel"].split("/")[0] != notes[b]["rel"].split("/")[0]:
-            s *= 1.2  # cross-folder links are the surprising ones
+            s *= bonus  # cross-folder links are the surprising ones
         scored.append((s, a, b))
     scored.sort(reverse=True)
     out, per = [], Counter()
     ent = lambda n: notes[n]["rel"].startswith(c["entities"] + "/")
     for s, a, b in scored:
-        if s < 0.05:
+        if s < floor:
             break
         if ent(a) or ent(b):
             continue
@@ -200,7 +279,7 @@ def candidates(c, n):
     for i, p in enumerate(out):
         tag = f"mention of {p['b']}" if p.get("mention") else f"{p['score']:.3f}"
         print(f"{i:2d}  [{tag}]  {p['a_path']}  <->  {p['b_path']}")
-    print(f"\n{len(out)} candidates -> {c['state'].relative_to(ROOT)}/candidates.json")
+    print(f"\n{len(out)} candidates ({method}) -> {c['state'].relative_to(ROOT)}/candidates.json")
     print(f"Write decisions to {c['state'].relative_to(ROOT)}/links.json")
 
 
@@ -274,6 +353,8 @@ def apply(c):
         why = why or (None if b not in adj[a] else "already linked")
         why = why or (None if quoted(d.get("quote_a", ""), notes[a]["text"]) else "quote_a not in note")
         why = why or (None if quoted(d.get("quote_b", ""), notes[b]["text"]) else "quote_b not in note")
+        stale = d.get("stale")
+        why = why or (None if not stale or (rel == "contradicts" and stale in (a, b)) else "stale must be a or b of a contradicts")
         mention = rel in ("people", "deadlines")  # name-match links: verified by quote, not capped
         why = why or (None if mention or added < c["max_links"] else "nightly cap")
         if why:
@@ -283,8 +364,14 @@ def apply(c):
         p.write_text(add_to_list(p.read_text(), rel, b))
         adj[a].add(b)
         added += not mention
+        extra = {}
+        if stale:  # Graphiti-style: the older claim is marked, not deleted
+            newer = b if stale == a else a
+            sp = notes[stale]["path"]
+            sp.write_text(add_to_list(sp.read_text(), "superseded-by", newer))
+            extra = {"stale": stale, "newer": newer}
         record(c, {"kind": "judged", "pair": sorted([a, b])})
-        results["links"].append(record(c, {"kind": "link", "note": a, "key": rel, "target": b,
+        results["links"].append(record(c, {"kind": "link", "note": a, "key": rel, "target": b, **extra,
                                            "quote_a": d["quote_a"], "quote_b": d["quote_b"], "reason": d.get("reason", "")}))
     for s in read_json(c, "suggestions.json")[:3]:
         texts = {**{n: d["text"] for n, d in notes.items()}, **evidence_files(c)}
@@ -295,9 +382,13 @@ def apply(c):
             results["rejected"].append({**s, "why": "suggestion evidence not found"})
     last = c["state"] / "last-apply.json"
     prev = json.loads(last.read_text()) if last.exists() else {}
+    new = results
     if prev.get("date") == TODAY:
         results = {k: prev.get(k, []) + v for k, v in results.items()}
     last.write_text(json.dumps({"date": TODAY, **results}, indent=1))
+    with open(c["state"] / "runs.jsonl", "a") as f:
+        f.write(json.dumps({"date": TODAY, "links": len(new["links"]), "rejected": len(new["rejected"]),
+                            "suggestions": len(new["suggestions"])}) + "\n")
     judged = {tuple(e["pair"]) for e in ledger(c) if e.get("kind") == "judged"}
     cands = json.loads((c["state"] / "candidates.json").read_text()) if (c["state"] / "candidates.json").exists() else []
     left = [p for p in cands if tuple(sorted([p["a"], p["b"]])) not in judged]
@@ -399,7 +490,9 @@ def report(c):
     lines = [f"# Weave report {TODAY}", ""]
     contra = [l for l in r.get("links", []) if l["key"] == "contradicts"]
     if contra:
-        lines += ["## Contradictions found", ""] + [f"- [[{l['note']}]] contradicts [[{l['target']}]]: {l['reason']} (undo `{l['id']}`)" for l in contra] + [""]
+        lines += ["## Contradictions found", ""] + [f"- [[{l['note']}]] contradicts [[{l['target']}]]: {l['reason']}"
+                                               + (f" [[{l['stale']}]] is the older claim, marked superseded by [[{l['newer']}]]: update or retire it?" if l.get("stale") else "")
+                                               + f" (undo `{l['id']}`)" for l in contra] + [""]
     due, overdue = [], []
     for n, d in notes.items():
         if fm_scalar(d["fm"], "kind") == "deadline" and fm_scalar(d["fm"], "state") == "open":
@@ -429,9 +522,236 @@ def report(c):
         lines += ["## Linked to people and deadlines", ""] + [f"- [[{t}]] from {', '.join(v)}" for t, v in by_node.items()] + [""]
     if r.get("entities"):
         lines += ["## Nodes", ""] + [f"- `{e['id']}` {'new' if e['kind'] == 'entity-new' else 'updated'}: [[{e['name']}]]" for e in r["entities"]] + [""]
-    lines.append(f"Undo any line: `python3 .claude/skills/weave/scripts/weave.py undo <id>`. Rejected by the checks: {len(r.get('rejected', []))}.")
+    st = link_stats(c, notes)
+    lines.append(f"Undo any line: `python3 .claude/skills/weave/scripts/weave.py undo <id>`. Rejected by the checks: {len(r.get('rejected', []))}. "
+                 f"All time: {st['kept']} of {st['added']} links kept ({st['undone']} undone, {st['by_hand']} removed by hand).")
     (c["state"] / "Weave Report.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
+    export_graph(c, notes)
+
+
+# ---------- graph: export, query, stats ----------
+
+def edges(notes):
+    """Every (source, type, target) edge: typed frontmatter keys, then any other wikilink as `links`."""
+    out = {}
+    for n, d in notes.items():
+        lists = fm_lists(d["fm"])
+        for key in TYPED:
+            for t in lists.get(key, []):
+                if t in notes and t != n:
+                    out.setdefault((n, t), key)
+        for t in LINK.findall(d["text"]):
+            t = t.strip()
+            if t in notes and t != n and (t, n) not in out:
+                out.setdefault((n, t), "links")
+    return [(a, k, b) for (a, b), k in out.items()]
+
+
+def neighbors(notes, es=None):
+    """note -> [(type as read from this note, other note)], inverse names on incoming edges."""
+    nb = defaultdict(list)
+    for a, k, b in es or edges(notes):
+        nb[a].append((k, b))
+        nb[b].append((INVERSE[k], a))
+    return nb
+
+
+def resolve(notes, name):
+    if name in notes:
+        return name
+    low = {n.lower(): n for n in notes}
+    for n, d in notes.items():
+        for a in fm_list_plain(d["fm"], "aliases"):
+            low.setdefault(a.lower(), n)
+    if name.lower() in low:
+        return low[name.lower()]
+    hits = [n for n in notes if name.lower() in n.lower()]
+    if len(hits) == 1:
+        return hits[0]
+    hits = hits or difflib.get_close_matches(name, notes, n=5, cutoff=0.5)
+    sys.exit(f"no note named {name!r}" + (". Did you mean: " + "; ".join(hits[:8]) if hits else ""))
+
+
+def describe(notes, n, nb, typed_only=False):
+    d = notes[n]
+    info = [d["rel"]] + [f"{k} {v}" for k in ("kind", "role", "org", "due", "state") if (v := fm_scalar(d["fm"], k))]
+    lines = [f"# {n}  ({', '.join(info)})"]
+    groups = defaultdict(list)
+    for k, o in nb[n]:
+        groups[k].append(o)
+    order = list(INVERSE) + list(INVERSE.values())
+    for k in sorted(groups, key=lambda k: (k in ("links", "linked-from"), order.index(k))):
+        if typed_only and k in ("links", "linked-from"):
+            continue
+        lines.append(f"  {k}: " + "; ".join(sorted(set(groups[k]))))
+    return "\n".join(lines)
+
+
+def query_node(c, name):
+    notes = load_notes(c)
+    n = resolve(notes, name)
+    print(describe(notes, n, neighbors(notes)))
+
+
+def query_path(c, a, b):
+    notes = load_notes(c)
+    a, b = resolve(notes, a), resolve(notes, b)
+    nb = neighbors(notes)
+    hubs = {n for n, v in nb.items() if len({o for _, o in v}) > c["hub_degree"]} - {a, b}
+    prev, q = {a: None}, deque([a])
+    while q and b not in prev:
+        x = q.popleft()
+        for k, y in nb[x]:
+            if y not in prev and y not in hubs:
+                prev[y] = (x, k)
+                q.append(y)
+    if b not in prev:
+        sys.exit(f"no path from {a} to {b} that avoids hub notes ({len(hubs)} hubs skipped)")
+    steps, x = [], b
+    while prev[x]:
+        p, k = prev[x]
+        steps.append(f"{p}  --{k}-->  {x}")
+        x = p
+    print(f"{len(steps)} steps (index notes with more than {c['hub_degree']} links skipped):")
+    print("\n".join("  " + s for s in reversed(steps)))
+
+
+def query_search(c, text, k):
+    notes = load_notes(c)
+    bodies = clean_bodies(notes)
+    emb = embeddings(c, notes, bodies)
+    if emb:
+        qv = [float(x) for x in next(iter(embed_model(c).query_embed([text])))]
+        score = {n: dot(qv, v) for n, v in emb.items()}
+    else:
+        words = [w for w in WORD.findall(text.lower()) if w not in STOP]
+        has = {n: set(WORD.findall(f"{n}\n{b}".lower())) for n, b in bodies.items()}
+        df = Counter(w for ws in has.values() for w in ws)
+        score = {n: sum(math.log(1 + len(notes) / df[w]) for w in words if w in ws) for n, ws in has.items()}
+    nb = neighbors(notes)
+    print(f"Top {k} for {text!r} ({'embeddings' if emb else 'tf-idf'}):\n")
+    for n in sorted(score, key=score.get, reverse=True)[:k]:
+        print(describe(notes, n, nb, typed_only=True).replace("# ", f"# {score[n]:.2f}  ", 1))
+        plain = sorted({o for t, o in nb[n] if t in ("links", "linked-from")})
+        if plain:
+            print(f"  links: {len(plain)} note{'s' * (len(plain) > 1)}, e.g. " + "; ".join(plain[:4]))
+        print()
+
+
+def communities(nodes, nb, hubs):
+    """Label propagation over non-hub edges; deterministic. Returns node -> community label."""
+    label = {n: n for n in nodes}
+    for _ in range(20):
+        moved = False
+        for n in sorted(nodes):
+            if n in hubs:
+                continue
+            cnt = Counter(label[o] for _, o in nb[n] if o not in hubs)
+            if cnt:
+                best = min(cnt, key=lambda l: (-cnt[l], l))
+                if cnt[best] > cnt.get(label[n], 0) and best != label[n]:
+                    label[n], moved = best, True
+        if not moved:
+            break
+    return label
+
+
+def export_graph(c, notes=None, quiet=True):
+    notes = notes or load_notes(c)
+    es = edges(notes)
+    nb = neighbors(notes, es)
+    deg = {n: len({o for _, o in nb[n]}) for n in notes}
+    hubs = {n for n in notes if deg[n] > c["hub_degree"]}
+    label = communities(notes, nb, hubs)
+    members = defaultdict(list)
+    for n, l in label.items():
+        members[l].append(n)
+    name = {l: max(m, key=lambda n: (deg[n], n)) for l, m in members.items()}
+    kind = lambda n: fm_scalar(notes[n]["fm"], "kind") or "note"
+    data = {"built": TODAY, "vault": ROOT.name,
+            "nodes": [{"id": n, "path": notes[n]["rel"], "kind": kind(n), "degree": deg[n],
+                       "community": name[label[n]], "superseded": bool(fm_lists(notes[n]["fm"]).get("superseded-by")),
+                       **({"due": fm_scalar(notes[n]["fm"], "due"), "state": fm_scalar(notes[n]["fm"], "state")} if kind(n) == "deadline" else {})}
+                      for n in sorted(notes)],
+            "edges": [{"source": a, "target": b, "type": k} for a, k, b in es],
+            "inverse": INVERSE}
+    (c["cache"] / "graph.json").write_text(json.dumps(data, indent=0))
+    html = (Path(__file__).parent / "graph.html").read_text()
+    (c["cache"] / "graph.html").write_text(html.replace("/*THEME*/", theme_css()).replace("/*DATA*/null", json.dumps(data)))
+    if quiet:
+        return
+    typed = Counter(k for _, k, _ in es)
+    print(f"{len(notes)} notes, {len(es)} edges: " + ", ".join(f"{k} {v}" for k, v in typed.most_common()))
+    print("hubs (index notes, skipped by `query path`): " + "; ".join(f"{n} ({deg[n]})" for n in sorted(hubs, key=deg.get, reverse=True)))
+    big = sorted((m for m in members.values() if len(m) >= 3), key=len, reverse=True)
+    print(f"{len(big)} communities of 3+ notes:")
+    for m in big[:10]:
+        top = sorted(m, key=lambda n: -deg[n])
+        print(f"  {len(m):3d}  {top[0]}: " + "; ".join(top[1:5]))
+    orphans = sorted(n for n in notes if deg[n] == 0)
+    print(f"{len(orphans)} orphans" + (": " + "; ".join(orphans[:10]) if orphans else ""))
+    print(f"wrote {(c['cache'] / 'graph.json').relative_to(ROOT)} and graph.html")
+
+
+def theme_css():
+    """Dark block from the current Omarchy theme when present; light block derived from its accent."""
+    t = {"background": "#1c1c1e", "dark_background": "#161618", "lighter_background": "#2c2c2e", "foreground": "#f5f5f7",
+         "dark_foreground": "#a1a1a6", "muted": "#6e6e73", "accent": "#0a84ff", "cyan": "#64d2ff", "orange": "#ff9f0a", "red": "#ff453a"}
+    p = Path("~/.local/state/omarchy/current/theme/colors.toml").expanduser()
+    if p.exists():
+        t.update({k: v for k, v in tomllib.loads(p.read_text()).items() if isinstance(v, str)})
+    rgb = lambda h: [int(h.lstrip("#")[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    lum = lambda h: sum(w * (x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4) for w, x in zip((0.2126, 0.7152, 0.0722), rgb(h)))
+    on = lambda h: "#000" if lum(h) > 0.18 else "#fff"
+
+    def darken(h):
+        while (1.05) / (lum(h) + 0.05) < 4.5:
+            h = "#" + "".join(f"{int(x * 255 * 0.92):02x}" for x in rgb(h))
+        return h
+    light = darken(t["accent"])
+    dark = (f"--bg:{t['background']};--bg-recessed:{t['dark_background']};--bg-elevated:{t['lighter_background']};"
+            f"--label:{t['foreground']};--label-2:{t['dark_foreground']};--label-3:{t['muted']};--tint:{t['accent']};"
+            f"--on-tint:{on(t['accent'])};--separator:rgb(255 255 255/.1);--fill:rgb(255 255 255/.06);"
+            f"--fill-pressed:rgb(255 255 255/.12);--thumb:color-mix(in srgb,{t['foreground']} 32%,{t['background']});--cat-1:{t['cyan']};--cat-2:{t['orange']};--danger:{t['red']};color-scheme:dark;")
+    return (f":root{{--bg:#fff;--bg-recessed:#f5f5f7;--bg-elevated:#fff;--label:#1d1d1f;--label-2:#6e6e73;--label-3:#86868b;"
+            f"--tint:{light};--on-tint:{on(light)};--separator:rgb(0 0 0/.1);--fill:rgb(0 0 0/.04);--fill-pressed:rgb(0 0 0/.08);--thumb:#fff;"
+            f"--cat-1:{darken(t['cyan'])};--cat-2:{darken(t['orange'])};--danger:{darken(t['red'])};color-scheme:light}}\n"
+            f"@media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{{dark}}}}}\n:root[data-theme=dark]{{{dark}}}")
+
+
+def link_stats(c, notes):
+    led = ledger(c)
+    undone = {e["of"] for e in led if e.get("kind") == "undo"}
+    per = defaultdict(Counter)
+    for e in led:
+        if e.get("kind") != "link":
+            continue
+        s = per[e["key"]]
+        s["added"] += 1
+        if e["id"] in undone:
+            s["undone"] += 1
+        elif e["note"] not in notes or e["target"] not in fm_lists(notes[e["note"]]["fm"]).get(e["key"], []):
+            s["by_hand"] += 1
+        else:
+            s["kept"] += 1
+    tot = sum(per.values(), Counter())
+    return {"added": tot["added"], "kept": tot["kept"], "undone": tot["undone"], "by_hand": tot["by_hand"], "per": per,
+            "judged": len({tuple(e["pair"]) for e in led if e.get("kind") == "judged"})}
+
+
+def stats(c):
+    st = link_stats(c, load_notes(c))
+    print(f"{st['judged']} pairs judged, {st['added']} linked ({st['added'] / max(st['judged'], 1):.0%}).")
+    print(f"{'relation':12} {'added':>5} {'kept':>5} {'undone':>6} {'by hand':>7}")
+    for k, s in sorted(st["per"].items(), key=lambda x: -x[1]["added"]):
+        print(f"{k:12} {s['added']:5d} {s['kept']:5d} {s['undone']:6d} {s['by_hand']:7d}")
+    p = c["state"] / "runs.jsonl"
+    runs = [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
+    if runs:
+        lk, rj = sum(r["links"] for r in runs), sum(r["rejected"] for r in runs)
+        print(f"{len(runs)} apply runs: {rj} of {lk + rj} proposals rejected by the checks ({rj / max(lk + rj, 1):.0%}).")
+    print("Undone or removed by hand = the model was wrong. A relation above ~20% needs a stricter rule in SKILL.md.")
 
 
 # ---------- undo ----------
@@ -443,6 +763,9 @@ def undo(c, wid):
     if e["kind"] == "link":
         p = load_notes(c)[e["note"]]["path"]
         p.write_text(remove_from_list(p.read_text(), e["key"], e["target"]))
+        if e.get("stale"):
+            sp = load_notes(c)[e["stale"]]["path"]
+            sp.write_text(remove_from_list(sp.read_text(), "superseded-by", e["newer"]))
     elif e["kind"] == "entity-new":
         (ROOT / e["path"]).unlink(missing_ok=True)
     else:
@@ -463,14 +786,28 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("candidates").add_argument("-n", type=int, default=25)
-    sub.add_parser("entities")
-    sub.add_parser("apply")
-    sub.add_parser("report")
+    for cmd in ("entities", "apply", "report", "stats", "graph"):
+        sub.add_parser(cmd)
     sub.add_parser("undo").add_argument("id")
+    q = sub.add_parser("query").add_subparsers(dest="mode", required=True)
+    q.add_parser("node").add_argument("name")
+    qp = q.add_parser("path")
+    qp.add_argument("a")
+    qp.add_argument("b")
+    qs = q.add_parser("search")
+    qs.add_argument("text", nargs="+")
+    qs.add_argument("-k", type=int, default=8)
     a = ap.parse_args()
     c = config()
+    if a.cmd == "candidates" or getattr(a, "mode", None) == "search":
+        need_fastembed(c)
+    if a.cmd == "query":
+        {"node": lambda: query_node(c, a.name), "path": lambda: query_path(c, a.a, a.b),
+         "search": lambda: query_search(c, " ".join(a.text), a.k)}[a.mode]()
+        return
     {"candidates": lambda: candidates(c, a.n), "entities": lambda: entities(c), "apply": lambda: apply(c),
-     "report": lambda: report(c), "undo": lambda: undo(c, a.id)}[a.cmd]()
+     "report": lambda: report(c), "undo": lambda: undo(c, a.id), "stats": lambda: stats(c),
+     "graph": lambda: export_graph(c, quiet=False)}[a.cmd]()
 
 
 if __name__ == "__main__":

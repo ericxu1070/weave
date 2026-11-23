@@ -1,6 +1,6 @@
 ---
 name: weave
-description: Nightly knowledge-graph pass over an Obsidian vault - find notes that belong together but are not linked, judge each pair, write typed frontmatter links (uses, extends, contradicts, applies-to, people, deadlines), keep people and deadline nodes current from memory and the daily brief, and write a short report for the morning brief. Use when the user says "weave", "run weave", "connect my notes", "find links", or when started by the nightly runner. Distinct from dream, which corrects memory, not notes.
+description: Nightly knowledge-graph pass over an Obsidian vault - find notes that belong together but are not linked, judge each pair, write typed frontmatter links (uses, extends, contradicts, applies-to, people, deadlines), keep people and deadline nodes current from memory and the daily brief, and write a short report for the morning brief. Also answers graph questions from the command line - what a note connects to, how two notes are related, which notes are about a topic. Use when the user says "weave", "run weave", "connect my notes", "find links", "what links to X", "how is X related to Y", "show the graph", or when started by the nightly runner. Distinct from dream, which corrects memory, not notes.
 ---
 
 # Weave
@@ -24,11 +24,15 @@ Written into the frontmatter of note A as a list key, pointing at B. Pick the mo
 | `people` | A involves person B (a node in `<entities>/People`) | a project note that names its PI |
 | `deadlines` | A has deadline B (a node in `<entities>/Deadlines`) | an application note and its due date |
 
+For `contradicts`, also decide which note holds the older, now-wrong claim and name it in `"stale"` (it must be `a` or `b`). Go by evidence: a later `created` date with a newer source, a dated correction, or one note citing the other as outdated. The script marks that note `superseded-by` the other, so the old claim is flagged rather than deleted. If you cannot tell which is newer, leave `stale` out.
+
+Plain `related` lists and body wikilinks are hand-written and stay untyped; weave only adds the keys above.
+
 The bar is the vault's own link rule: a shared method, theorem, dataset, failure mode, or research question. Sharing a general domain ("both are ML", "both mention gradients") is `none`. Most candidate pairs should be `none`; a night with zero links is normal.
 
 ## Steps
 
-1. **Candidates.** `python3 .claude/skills/weave/scripts/weave.py candidates -n 12`. It prints note pairs that look related but have no link and no shared neighbor, plus notes that name a person or deadline node without linking it (`mention of ...`).
+1. **Candidates.** `python3 .claude/skills/weave/scripts/weave.py candidates -n 12`. It prints note pairs that look related (local embeddings plus TF-IDF; TF-IDF alone when the embedding model is off) but have no link and no shared neighbor, plus notes that name a person or deadline node without linking it (`mention of ...`).
 
 2. **Judge links.** Judge every candidate, not a sample: the cross-folder pairs near the bottom are often the best ones. For each pair, Read both notes in full. A keyword grep is not a judgment: a `none` written without reading both notes is wrong, because it stops the pair from ever coming back. Decide the relation or `none`. Write `<state>/links.json`, a list with one object per pair, including the `none`s (they stop the pair from coming back):
 
@@ -37,6 +41,8 @@ The bar is the vault's own link rule: a shared method, theorem, dataset, failure
      "quote_a": "exact sentence from A, at least 20 characters",
      "quote_b": "exact sentence from B, at least 20 characters",
      "reason": "one line: the specific shared thing"},
+    {"a": "Note E", "b": "Note F", "relation": "contradicts", "stale": "Note F",
+     "quote_a": "...", "quote_b": "...", "reason": "E reports the corrected 0.42 skill score; F still says 0.51"},
     {"a": "Note C", "b": "Note D", "relation": "none"}]
    ```
 
@@ -63,7 +69,17 @@ The bar is the vault's own link rule: a shared method, theorem, dataset, failure
 
    Write `<state>/suggestions.json`: `[{"type": "action", "text": "one or two sentences", "evidence": [{"note": "Note A", "quote": "exact text"}, {"note": "Note B", "quote": "exact text"}]}]`. An evidence `note` may also be an evidence file, named as `memory.md` or by the brief's file name without `.md`. Skip the file when nothing clears the bar.
 
-5. **Apply and report.** `python3 .claude/skills/weave/scripts/weave.py apply`, then `python3 .claude/skills/weave/scripts/weave.py report`. `apply` prints what it rejected and why, and lists any candidates still unjudged: judge those and run `apply` again until none are left. fix a rejected quote only if you copied it wrong, then rerun `apply` with a new `links.json` holding just those pairs. Do not retry a pair to get it past the checks.
+5. **Apply and report.** `python3 .claude/skills/weave/scripts/weave.py apply`, then `python3 .claude/skills/weave/scripts/weave.py report` (it also refreshes `<state>/cache/graph.json` and `graph.html`). `apply` prints what it rejected and why, and lists any candidates still unjudged: judge those and run `apply` again until none are left. fix a rejected quote only if you copied it wrong, then rerun `apply` with a new `links.json` holding just those pairs. Do not retry a pair to get it past the checks.
+
+## Querying the graph
+
+When the user asks how notes connect, ask the graph before grepping. All three read the current files, so they are never stale:
+
+- `weave.py query node "Name"`: every edge of one note by type, both directions (`uses` and its reverse `used-by`, `people` and `involved-in`, and so on), plus due date or role for entity nodes. Partial names and aliases work.
+- `weave.py query path "A" "B"`: the shortest chain of links from A to B, skipping index notes (more than `hub_degree` links), which would connect everything.
+- `weave.py query search "topic" [-k 8]`: the notes closest in meaning to the text, each with its typed edges. Use it to find the notes to read, then Read them.
+- `weave.py graph`: counts by edge type, hub notes, communities, and orphans; writes the interactive `<state>/cache/graph.html`.
+- `weave.py stats`: links added, kept, undone, and removed by hand, per relation. A relation whose undo-plus-removed share passes about 20% needs a stricter bar here.
 
 ## Rules
 
