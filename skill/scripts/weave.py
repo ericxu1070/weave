@@ -557,6 +557,11 @@ def neighbors(notes, es=None):
     return nb
 
 
+def is_index(name):
+    """Index notes ("Research index", "index") list everything, so they are hidden from the graph view and paths."""
+    return re.search(r"\bindex\b", name, re.I) is not None
+
+
 def resolve(notes, name):
     if name in notes:
         return name
@@ -598,7 +603,7 @@ def query_path(c, a, b):
     notes = load_notes(c)
     a, b = resolve(notes, a), resolve(notes, b)
     nb = neighbors(notes)
-    hubs = {n for n, v in nb.items() if len({o for _, o in v}) > c["hub_degree"]} - {a, b}
+    hubs = {n for n, v in nb.items() if len({o for _, o in v}) > c["hub_degree"] or is_index(n)} - {a, b}
     prev, q = {a: None}, deque([a])
     while q and b not in prev:
         x = q.popleft()
@@ -662,7 +667,7 @@ def export_graph(c, notes=None, quiet=True):
     es = edges(notes)
     nb = neighbors(notes, es)
     deg = {n: len({o for _, o in nb[n]}) for n in notes}
-    hubs = {n for n in notes if deg[n] > c["hub_degree"]}
+    hubs = {n for n in notes if deg[n] > c["hub_degree"] or is_index(n)}
     label = communities(notes, nb, hubs)
     members = defaultdict(list)
     for n, l in label.items():
@@ -671,7 +676,7 @@ def export_graph(c, notes=None, quiet=True):
     kind = lambda n: fm_scalar(notes[n]["fm"], "kind") or "note"
     data = {"built": TODAY, "vault": ROOT.name,
             "nodes": [{"id": n, "path": notes[n]["rel"], "kind": kind(n), "degree": deg[n],
-                       "community": name[label[n]], "superseded": bool(fm_lists(notes[n]["fm"]).get("superseded-by")),
+                       "community": name[label[n]], "index": is_index(n), "superseded": bool(fm_lists(notes[n]["fm"]).get("superseded-by")),
                        **({"due": fm_scalar(notes[n]["fm"], "due"), "state": fm_scalar(notes[n]["fm"], "state")} if kind(n) == "deadline" else {})}
                       for n in sorted(notes)],
             "edges": [{"source": a, "target": b, "type": k} for a, k, b in es],
@@ -683,7 +688,7 @@ def export_graph(c, notes=None, quiet=True):
         return
     typed = Counter(k for _, k, _ in es)
     print(f"{len(notes)} notes, {len(es)} edges: " + ", ".join(f"{k} {v}" for k, v in typed.most_common()))
-    print("hubs (index notes, skipped by `query path`): " + "; ".join(f"{n} ({deg[n]})" for n in sorted(hubs, key=deg.get, reverse=True)))
+    print("hubs (skipped by `query path`; index notes also hidden in graph.html): " + "; ".join(f"{n} ({deg[n]})" for n in sorted(hubs, key=deg.get, reverse=True)))
     big = sorted((m for m in members.values() if len(m) >= 3), key=len, reverse=True)
     print(f"{len(big)} communities of 3+ notes:")
     for m in big[:10]:

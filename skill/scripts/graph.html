@@ -98,13 +98,20 @@ text.on { fill: var(--label); font-weight: 600; }
 </main>
 <script>
 const DATA = /*DATA*/null;
+// Index notes link to everything, so they only add clutter: drop them and their edges from the view.
+const hidden = DATA.nodes.filter(n => n.index).map(n => n.id);
+DATA.nodes = DATA.nodes.filter(n => !n.index);
+DATA.edges = DATA.edges.filter(e => !hidden.includes(e.source) && !hidden.includes(e.target));
+for (const n of DATA.nodes) n.degree = 0;
+const deg = new Map(DATA.nodes.map(n => [n.id, n]));
+for (const e of DATA.edges) { deg.get(e.source).degree++; deg.get(e.target).degree++; }
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const byId = new Map(DATA.nodes.map(n => [n.id, n]));
 const plain = t => t === "links" || t === "related";  // hand-written links; everything else is a weave type
 const typedCount = DATA.edges.filter(e => !plain(e.type)).length;
 const fmt = new Intl.NumberFormat("en-US");
 document.getElementById("sub").textContent =
-  `${fmt.format(DATA.nodes.length)} notes, ${fmt.format(DATA.edges.length)} links, ${fmt.format(typedCount)} of them typed. Built\u00a0${DATA.built.replace(/-/g, "\u2011")}.`;
+  `${fmt.format(DATA.nodes.length)} notes, ${fmt.format(DATA.edges.length)} links, ${fmt.format(typedCount)} of them typed${hidden.length ? `, index notes hidden (${hidden.join(", ")})` : ""}. Built\u00a0${DATA.built.replace(/-/g, "\u2011")}.`;
 document.getElementById("names").innerHTML = DATA.nodes.map(n => `<option value="${n.id.replace(/"/g, "&quot;")}">`).join("");
 
 const nb = new Map(DATA.nodes.map(n => [n.id, []]));
