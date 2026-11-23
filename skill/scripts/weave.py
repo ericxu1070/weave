@@ -697,7 +697,7 @@ def export_graph(c, notes=None, quiet=True):
 def theme_css():
     """Dark block from the current Omarchy theme when present; light block derived from its accent."""
     t = {"background": "#1c1c1e", "dark_background": "#161618", "lighter_background": "#2c2c2e", "foreground": "#f5f5f7",
-         "dark_foreground": "#a1a1a6", "muted": "#6e6e73", "accent": "#0a84ff", "cyan": "#64d2ff", "orange": "#ff9f0a", "red": "#ff453a"}
+         "dark_foreground": "#a1a1a6", "muted": "#6e6e73", "accent": "#0a84ff", "magenta": "#bf5af2", "orange": "#ff9f0a", "red": "#ff453a"}
     p = Path("~/.local/state/omarchy/current/theme/colors.toml").expanduser()
     if p.exists():
         t.update({k: v for k, v in tomllib.loads(p.read_text()).items() if isinstance(v, str)})
@@ -713,10 +713,10 @@ def theme_css():
     dark = (f"--bg:{t['background']};--bg-recessed:{t['dark_background']};--bg-elevated:{t['lighter_background']};"
             f"--label:{t['foreground']};--label-2:{t['dark_foreground']};--label-3:{t['muted']};--tint:{t['accent']};"
             f"--on-tint:{on(t['accent'])};--separator:rgb(255 255 255/.1);--fill:rgb(255 255 255/.06);"
-            f"--fill-pressed:rgb(255 255 255/.12);--thumb:color-mix(in srgb,{t['foreground']} 32%,{t['background']});--cat-1:{t['cyan']};--cat-2:{t['orange']};--danger:{t['red']};color-scheme:dark;")
+            f"--fill-pressed:rgb(255 255 255/.12);--thumb:color-mix(in srgb,{t['foreground']} 32%,{t['background']});--cat-1:{t['magenta']};--cat-2:{t['orange']};--danger:{t['red']};color-scheme:dark;")
     return (f":root{{--bg:#fff;--bg-recessed:#f5f5f7;--bg-elevated:#fff;--label:#1d1d1f;--label-2:#6e6e73;--label-3:#86868b;"
             f"--tint:{light};--on-tint:{on(light)};--separator:rgb(0 0 0/.1);--fill:rgb(0 0 0/.04);--fill-pressed:rgb(0 0 0/.08);--thumb:#fff;"
-            f"--cat-1:{darken(t['cyan'])};--cat-2:{darken(t['orange'])};--danger:{darken(t['red'])};color-scheme:light}}\n"
+            f"--cat-1:{darken(t['magenta'])};--cat-2:{darken(t['orange'])};--danger:{darken(t['red'])};color-scheme:light}}\n"
             f"@media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{{dark}}}}}\n:root[data-theme=dark]{{{dark}}}")
 
 

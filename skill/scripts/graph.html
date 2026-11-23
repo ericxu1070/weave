@@ -32,6 +32,7 @@ input[type=search]:focus-visible, button:focus-visible, a:focus-visible { outlin
 .legend { display: flex; gap: 12px; color: var(--label-2); font-size: 12px; align-items: center; }
 .legend span { display: inline-flex; align-items: center; gap: 4px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.dot.ring { width: 10px; height: 10px; border: 2.5px solid var(--cat-1); }
 .bar { width: 16px; height: 2px; background: var(--tint); display: inline-block; }
 main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; min-height: 0; }
 #graph { min-width: 0; min-height: 0; position: relative; }
@@ -85,7 +86,7 @@ text.on { fill: var(--label); font-weight: 600; }
     </div>
     <div class="legend" aria-hidden="true">
       <span><i class="dot" style="background:var(--label-2)"></i>Note</span>
-      <span><i class="dot" style="background:var(--cat-1)"></i>Person</span>
+      <span><i class="dot ring"></i>Person</span>
       <span><i class="dot" style="background:var(--cat-2)"></i>Deadline</span>
       <span><i class="bar"></i>Typed link</span>
     </div>
@@ -112,7 +113,7 @@ for (const e of DATA.edges) {
   nb.get(e.target).push([DATA.inverse[e.type], e.source]);
 }
 const color = n => n.kind === "person" ? css("--cat-1") : n.kind === "deadline" ? css("--cat-2") : css("--label-2");
-const radius = n => 3 + Math.sqrt(n.degree) * 1.4;
+const radius = n => (n.kind === "person" ? 5 : 3) + Math.sqrt(n.degree) * 1.4;
 let labelled = new Set();  // filled once the layout settles: the biggest hubs whose labels don't overlap
 
 const svg = d3.select("svg"), root = svg.append("g");
@@ -131,7 +132,9 @@ function paint() {
       .attr("stroke-width", e => plain(e.type) ? 1 : 2)
       .attr("stroke-opacity", e => !shown(e) ? 0 : !near ? 1
             : (e.source.id === selected || e.target.id === selected) ? 1 : .15);
-  node.attr("fill", color).attr("stroke", d => d.id === selected ? css("--tint") : "none").attr("stroke-width", 2)
+  node.attr("fill", d => d.kind === "person" ? css("--bg") : color(d))
+      .attr("stroke", d => d.id === selected ? css("--tint") : d.kind === "person" ? css("--cat-1") : "none")
+      .attr("stroke-width", d => d.kind === "person" ? 3 : 2)
       .attr("opacity", d => (near && !near.has(d.id)) ? .2 : d.superseded ? .5 : 1);
   label.attr("class", d => d.id === selected ? "on" : null)
        .attr("display", d => (near ? near.has(d.id) : labelled.has(d.id)) ? null : "none");
