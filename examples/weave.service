@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly vault link pass, after dream (Claude Code, /weave skill)
+Documentation=https://github.com/ericxu1070/weave
+After=network-online.target dream.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/weave-run
+TimeoutStartSec=2100

@@ -1,0 +1,74 @@
+---
+name: weave
+description: Nightly knowledge-graph pass over an Obsidian vault - find notes that belong together but are not linked, judge each pair, write typed frontmatter links (uses, extends, contradicts, applies-to, people, deadlines), keep people and deadline nodes current from memory and the daily brief, and write a short report for the morning brief. Use when the user says "weave", "run weave", "connect my notes", "find links", or when started by the nightly runner. Distinct from dream, which corrects memory, not notes.
+---
+
+# Weave
+
+The vault is a graph: notes are nodes, wikilinks are edges. Weave adds the edges nobody wrote and the nodes the notes keep mentioning (people, deadlines), so later sessions and the morning brief can follow them.
+
+You judge; `scripts/weave.py` checks and writes. Every link you propose carries one verbatim quote from each note, and the script drops any whose quotes it cannot find. Never edit notes yourself in this skill: write JSON to the state dir and let `apply` do it.
+
+Run every command from the vault root. The state dir is `state` in `.claude/weave.toml` (default `logs/weave`). When run headless, never ask; state assumptions and proceed.
+
+## Relations
+
+Written into the frontmatter of note A as a list key, pointing at B. Pick the most specific one that is true.
+
+| Key | A ... B | Example |
+|---|---|---|
+| `uses` | A relies on a method, tool, theorem, or result from B | a 4D-Var note uses adjoint methods |
+| `extends` | A builds on, generalizes, or is a later version of B | a paper note extends the method it improves |
+| `contradicts` | A states something that conflicts with B | two notes give different numbers for one quantity |
+| `applies-to` | A is a concept applied in B, a course, section, or project | a research concept that a section plan could teach |
+| `people` | A involves person B (a node in `<entities>/People`) | a project note that names its PI |
+| `deadlines` | A has deadline B (a node in `<entities>/Deadlines`) | an application note and its due date |
+
+The bar is the vault's own link rule: a shared method, theorem, dataset, failure mode, or research question. Sharing a general domain ("both are ML", "both mention gradients") is `none`. Most candidate pairs should be `none`; a night with zero links is normal.
+
+## Steps
+
+1. **Candidates.** `python3 .claude/skills/weave/scripts/weave.py candidates -n 12`. It prints note pairs that look related but have no link and no shared neighbor, plus notes that name a person or deadline node without linking it (`mention of ...`).
+
+2. **Judge links.** Judge every candidate, not a sample: the cross-folder pairs near the bottom are often the best ones. For each pair, Read both notes in full. A keyword grep is not a judgment: a `none` written without reading both notes is wrong, because it stops the pair from ever coming back. Decide the relation or `none`. Write `<state>/links.json`, a list with one object per pair, including the `none`s (they stop the pair from coming back):
+
+   ```json
+   [{"a": "Note A", "b": "Note B", "relation": "uses",
+     "quote_a": "exact sentence from A, at least 20 characters",
+     "quote_b": "exact sentence from B, at least 20 characters",
+     "reason": "one line: the specific shared thing"},
+    {"a": "Note C", "b": "Note D", "relation": "none"}]
+   ```
+
+   Names are file names without `.md`. Copy quotes character for character from the file (markdown emphasis is ignored when matching). `a` is the note that gets the link.
+
+3. **Nodes.** Run `python3 .claude/skills/weave/scripts/weave.py entities` to see the existing people and deadline nodes. Read the evidence files listed under `evidence` in the config (by default the memory file and the newest daily brief). Write `<state>/entities.json` for:
+   - a **deadline** that has an explicit date in the evidence and no node yet, or an existing node whose date moved or that the evidence shows was done or missed;
+   - a **person** who is faculty, an instructor, a TA, staff, an advisor, a collaborator, a recruiter, or admissions, who matters to an open item, and whose name already appears in a vault note.
+
+   ```json
+   [{"kind": "deadline", "name": "Stanford Geophysics PhD Application", "due": "2026-12-01",
+     "state": "open", "applies_to": ["PhD Applications Fall 2027"],
+     "summary": "one line", "quote": "exact text from an evidence file", "source": "memory.md"},
+    {"kind": "person", "name": "Full Name", "role": "faculty", "org": "Institution",
+     "aliases": ["Short Name"], "applies_to": ["Note"], "summary": "who they are to the user, one line",
+     "quote": "exact text from an evidence file", "source": "2026-11-22 Brief"}]
+   ```
+
+   Never a student, never anyone's email or phone number, never a guessed date. `name` for a deadline is what is due, without the date (the date goes in `due`).
+
+4. **Suggest.** At most 3 things the user should do or write, each grounded in two or more notes. Two types:
+   - `synthesis`: two notes that together say something neither says alone. Name the insight in one sentence.
+   - `action`: a concrete next step that a connection makes possible, tied to an open deadline or item (use this note in this week's section, mention this result in that email).
+
+   Write `<state>/suggestions.json`: `[{"type": "action", "text": "one or two sentences", "evidence": [{"note": "Note A", "quote": "exact text"}, {"note": "Note B", "quote": "exact text"}]}]`. An evidence `note` may also be an evidence file, named as `memory.md` or by the brief's file name without `.md`. Skip the file when nothing clears the bar.
+
+5. **Apply and report.** `python3 .claude/skills/weave/scripts/weave.py apply`, then `python3 .claude/skills/weave/scripts/weave.py report`. `apply` prints what it rejected and why, and lists any candidates still unjudged: judge those and run `apply` again until none are left. fix a rejected quote only if you copied it wrong, then rerun `apply` with a new `links.json` holding just those pairs. Do not retry a pair to get it past the checks.
+
+## Rules
+
+- Evidence or no link. Every link, node, and suggestion is backed by quotes the script verified.
+- Follow the vault's privacy rules in `CLAUDE.md`. Nothing about students, no contact details.
+- `apply` caps content links per night (`max_links`); `people` and `deadlines` links from name mentions are not capped, so judge every mention. Prefer the cross-folder ones: a research note that applies to a course or project is worth more than two near-duplicate research notes.
+- Do not git-commit.
+- Undo: `python3 .claude/skills/weave/scripts/weave.py undo <id>` reverses one ledger entry (a link or a new node).

@@ -1,0 +1,8 @@
+# Copy to <vault>/.claude/weave.toml. Paths are relative to the vault root.
+include = ["."]                      # folders whose notes are graph nodes
+exclude = []                         # path prefixes to skip
+entities = "entities"                # People/ and Deadlines/ nodes live here
+state = "logs/weave"                 # candidates, decisions, ledger, report
+max_links = 10                       # content links per night (name-mention links are not capped)
+hub_degree = 25                      # index notes with more links than this don't count as a shared neighbor
+evidence = ["memory.md"]             # files the model may cite for nodes and suggestions; globs allowed
