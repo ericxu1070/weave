@@ -425,7 +425,10 @@ def read_json(c, name):
     if not p.exists():
         return []
     data = json.loads(p.read_text())
-    p.rename(p.with_suffix(f".{TODAY}.done.json"))
+    done, i = p.with_suffix(f".{TODAY}.done.json"), 2
+    while done.exists():  # a second apply the same day keeps the first day's input
+        done, i = p.with_suffix(f".{TODAY}-{i}.done.json"), i + 1
+    p.rename(done)
     return data
 
 
@@ -630,15 +633,19 @@ def report(c):
 # ---------- graph: export, query, stats ----------
 
 def edges(notes):
-    """Every (source, type, target) edge: typed frontmatter keys, then any other wikilink as `links`."""
+    """Every (source, type, target) edge: typed frontmatter keys, then any other wikilink as `links`.
+
+    All typed edges go in before any plain one, and notes are walked in name order, so a plain link is
+    dropped whenever a typed edge or the reverse plain link already joins the pair, whatever the file order."""
     out = {}
-    for n, d in notes.items():
-        lists = fm_lists(d["fm"])
+    for n in sorted(notes):
+        lists = fm_lists(notes[n]["fm"])
         for key in TYPED:
             for t in lists.get(key, []):
                 if t in notes and t != n:
                     out.setdefault((n, t), key)
-        for t in LINK.findall(d["text"]):
+    for n in sorted(notes):
+        for t in LINK.findall(notes[n]["text"]):
             t = t.strip()
             if t in notes and t != n and (t, n) not in out:
                 out.setdefault((n, t), "links")

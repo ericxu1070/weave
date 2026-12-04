@@ -205,6 +205,20 @@ class WeaveTest(unittest.TestCase):
         self.assertEqual(call("s2", "Bash", {"command": "grep -r foo ."}), "")
         self.assertIn("additionalContext", call("s3", "Bash", {"command": "cd x && rg foo"}))
 
+    def test_edges_do_not_depend_on_file_order(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        import weave
+        mk = lambda t: {"fm": weave.split_fm(t)[0], "text": t}
+        a, b = mk('---\nuses:\n  - "[[B]]"\n---\nsee [[B]]\n'), mk("back to [[A]]\n")
+        self.assertEqual(sorted(weave.edges({"A": a, "B": b})), [("A", "uses", "B")])
+        self.assertEqual(sorted(weave.edges({"B": b, "A": a})), [("A", "uses", "B")])
+
+    def test_second_apply_same_day_keeps_first_archive(self):
+        self.links([{"a": "Cooking", "b": "Spectral Bias", "relation": "none"}])
+        self.links([{"a": "Cooking", "b": "Neural Tangent Kernel", "relation": "none"}])
+        done = sorted(p.name for p in self.state.glob("links.*.done.json"))
+        self.assertEqual(len(done), 2, done)
+
 
 def tiny_pdf(text):
     """A one-page PDF with one line of text, xref offsets computed so pdftotext reads it."""
