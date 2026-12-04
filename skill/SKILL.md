@@ -21,6 +21,7 @@ Written into the frontmatter of note A as a list key, pointing at B. Pick the mo
 | `extends` | A builds on, generalizes, or is a later version of B | a paper note extends the method it improves |
 | `contradicts` | A states something that conflicts with B | two notes give different numbers for one quantity |
 | `applies-to` | A is a concept applied in B, a course, section, or project | a research concept that a section plan could teach |
+| `drawn-from` | A is written from source document B (a PDF in the graph) | a paper note drawn from the paper's PDF |
 | `people` | A involves person B (a node in `<entities>/People`) | a project note that names its PI |
 | `deadlines` | A has deadline B (a node in `<entities>/Deadlines`) | an application note and its due date |
 
@@ -32,7 +33,7 @@ The bar is the vault's own link rule: a shared method, theorem, dataset, failure
 
 ## Steps
 
-1. **Candidates.** `python3 .claude/skills/weave/scripts/weave.py candidates -n 12`. It prints note pairs that look related (local embeddings plus TF-IDF; TF-IDF alone when the embedding model is off) but have no link and no shared neighbor, plus notes that name a person or deadline node without linking it (`mention of ...`).
+1. **Candidates.** `python3 .claude/skills/weave/scripts/weave.py candidates -n 12`. It prints note pairs that look related (local embeddings plus TF-IDF; TF-IDF alone when the embedding model is off) but have no link and no shared neighbor, plus notes that name a person or deadline node without linking it (`mention of ...`). When `pdfs` is set in the config, `b` can be a PDF (its name ends in `.pdf`): judge it from the extracted text the line names (`PDF text: ...`), not the PDF itself, and take `quote_b` from that text. A PDF is never `a` and never `stale`; weave does not edit PDFs.
 
 2. **Judge links.** Judge every candidate, not a sample: the cross-folder pairs near the bottom are often the best ones. For each pair, Read both notes in full. A keyword grep is not a judgment: a `none` written without reading both notes is wrong, because it stops the pair from ever coming back. Decide the relation or `none`. Write `<state>/links.json`, a list with one object per pair, including the `none`s (they stop the pair from coming back):
 
@@ -63,20 +64,29 @@ The bar is the vault's own link rule: a shared method, theorem, dataset, failure
 
    Never a student, never anyone's email or phone number, never a guessed date. `name` for a deadline is what is due, without the date (the date goes in `due`).
 
-4. **Suggest.** At most 3 things the user should do or write, each grounded in two or more notes. Two types:
+4. **Concepts.** `python3 .claude/skills/weave/scripts/weave.py concepts -n 40`. It prints the concept names already in use and the notes that are new or changed since their concepts were named. For each listed note, Read it and name the 3 to 8 specific things it is about: methods, theorems, models, datasets, tools, failure modes, named results ("Itô correction", "4D-Var", "FuXi-S2S", "spectral bias"). Never a domain ("machine learning", "math"), the course or project itself, or the note's own title. Reuse a spelling from the list when it names the same thing, so notes meet at one node. Each concept carries one verbatim quote (at least 20 characters) from the note that shows it. Write `<state>/concepts-new.json`:
+
+   ```json
+   [{"note": "Note A", "concepts": [{"name": "Itô correction", "quote": "exact text from Note A, at least 20 characters"}]},
+    {"note": "Note B", "concepts": []}]
+   ```
+
+   An empty list is a valid answer for a note with nothing specific in it (a stub, a to-do list); it stops the note from coming back until it changes. Concepts live only in the graph (`<state>/concepts.json`); no note is edited.
+
+5. **Suggest.** At most 3 things the user should do or write, each grounded in two or more notes. Two types:
    - `synthesis`: two notes that together say something neither says alone. Name the insight in one sentence.
    - `action`: a concrete next step that a connection makes possible, tied to an open deadline or item (use this note in this week's section, mention this result in that email).
 
    Write `<state>/suggestions.json`: `[{"type": "action", "text": "one or two sentences", "evidence": [{"note": "Note A", "quote": "exact text"}, {"note": "Note B", "quote": "exact text"}]}]`. An evidence `note` may also be an evidence file, named as `memory.md` or by the brief's file name without `.md`. Skip the file when nothing clears the bar.
 
-5. **Apply and report.** `python3 .claude/skills/weave/scripts/weave.py apply`, then `python3 .claude/skills/weave/scripts/weave.py report` (it also refreshes `<state>/cache/graph.json` and `graph.html`). `apply` prints what it rejected and why, and lists any candidates still unjudged: judge those and run `apply` again until none are left. fix a rejected quote only if you copied it wrong, then rerun `apply` with a new `links.json` holding just those pairs. Do not retry a pair to get it past the checks.
+6. **Apply and report.** `python3 .claude/skills/weave/scripts/weave.py apply`, then `python3 .claude/skills/weave/scripts/weave.py report` (it also refreshes `<state>/cache/graph.json` and `graph.html`). `apply` prints what it rejected and why, and lists any candidates still unjudged: judge those and run `apply` again until none are left. fix a rejected quote only if you copied it wrong, then rerun `apply` with a new `links.json` holding just those pairs. Do not retry a pair to get it past the checks.
 
 ## Querying the graph
 
-When the user asks how notes connect, ask the graph before grepping. All three read the current files, so they are never stale:
+When the user asks how notes connect, ask the graph before grepping. All three read the current files, so they are never stale. Nodes are notes, people, deadlines, PDFs (when `pdfs` is set), and concepts named in step 4 (shared by at least `concept_min` notes). Every edge is EXTRACTED (written in the files by hand) or INFERRED (judged by the model: links weave wrote, and every concept edge); queries mark the inferred ones `[inferred]`.
 
 - `weave.py query node "Name"`: every edge of one note by type, both directions (`uses` and its reverse `used-by`, `people` and `involved-in`, and so on), plus due date or role for entity nodes. Partial names and aliases work.
-- `weave.py query path "A" "B"`: the shortest chain of links from A to B, skipping index notes (more than `hub_degree` links), which would connect everything.
+- `weave.py query path "A" "B"`: the shortest chain of links from A to B, skipping index notes (more than `hub_degree` links), which would connect everything. It prefers hand-written hops and ends with the path's confidence: INFERRED when any hop is.
 - `weave.py query search "topic" [-k 8]`: the notes closest in meaning to the text, each with its typed edges. Use it to find the notes to read, then Read them.
 - `weave.py graph`: counts by edge type, hub notes, communities, and orphans; writes the interactive `<state>/cache/graph.html`.
 - `weave.py stats`: links added, kept, undone, and removed by hand, per relation. A relation whose undo-plus-removed share passes about 20% needs a stricter bar here.

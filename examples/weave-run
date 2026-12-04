@@ -23,7 +23,7 @@ timeout 1800 claude -p "/weave" --model sonnet \
     "Skill" "Read" "Glob" "Grep" \
     "Edit(logs/weave/*.json)" \
     "Bash(date:*)" "Bash(ls:*)" \
-    "Bash($W candidates:*)" "Bash($W entities:*)" "Bash($W apply:*)" "Bash($W report:*)" \
+    "Bash($W candidates:*)" "Bash($W concepts:*)" "Bash($W entities:*)" "Bash($W apply:*)" "Bash($W report:*)" \
     "Bash($W query:*)" "Bash($W stats:*)" \
   < /dev/null >> "$LOG" 2>&1
 rc=$?

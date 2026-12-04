@@ -5,10 +5,11 @@ A Claude Code skill that grows an Obsidian vault's link graph overnight.
 Your notes are already a graph, but its edges are only the links you remembered to write, and they are untyped. Weave runs after you go to bed and:
 
 1. **finds candidates**: pairs of notes that read alike (local embeddings plus TF-IDF over note bodies, template boilerplate stripped) but have no link and no shared neighbor, plus notes that name a person or deadline node without linking it;
-2. **has a model judge them** (Sonnet by default): each pair gets a typed relation (`uses`, `extends`, `contradicts`, `applies-to`, `people`, `deadlines`) or `none`, backed by one verbatim quote from each note. For a contradiction it also names the older claim, which gets `superseded-by` the newer note (marked, never deleted);
+2. **has a model judge them** (Sonnet by default): each pair gets a typed relation (`uses`, `extends`, `contradicts`, `applies-to`, `drawn-from`, `people`, `deadlines`) or `none`, backed by one verbatim quote from each note. For a contradiction it also names the older claim, which gets `superseded-by` the newer note (marked, never deleted);
 3. **keeps people and deadline nodes** in `entities/` current from your memory file and daily brief;
-4. **proposes up to 3 actions or syntheses** grounded in two or more notes;
-5. **writes a morning report** with contradictions, upcoming and overdue deadlines, suggestions, and undo ids.
+4. **names each note's concepts** (methods, theorems, models, datasets), each backed by a quote, so notes that share an idea meet at a concept node even when nobody linked them; only new or changed notes are read;
+5. **proposes up to 3 actions or syntheses** grounded in two or more notes;
+6. **writes a morning report** with contradictions, upcoming and overdue deadlines, suggestions, and undo ids.
 
 The model never edits notes. It writes JSON; `weave.py apply` checks every quote against the files, rejects anything it cannot find, and is the only thing that writes. Typed links land as frontmatter lists, so they show in Obsidian's Properties panel, graph view, backlinks, and Bases:
 
@@ -51,14 +52,19 @@ $ weave.py query path "Neural Tangent Kernel" "LUCIE Climate Emulator"
 $ weave.py query search "spectral bias in climate emulators" -k 3
 ```
 
+With `pdfs` set in the config, PDFs (papers, course notes) join the graph as read-only nodes: their text is extracted locally with `pdftotext` (poppler) and cached, so `query search` finds them, `candidates` pairs a note with its source PDF, and the model can link the two with `drawn-from`. Weave never edits a PDF.
+
+Every edge carries its provenance, as in Graphify: EXTRACTED when it is written in a file by hand, INFERRED when the model judged it (links weave wrote, found in its ledger, and every concept edge). Queries mark inferred edges `[inferred]`, and `query path` prefers hand-written hops and ends with the path's confidence, which is that of its weakest hop.
+
 Every typed edge reads in both directions (`uses` / `used-by`, `people` / `involved-in`, `superseded-by` / `supersedes`), so nothing needs a back-link written by hand. `weave.py graph` prints hubs, communities, and orphans, and writes `<state>/cache/graph.json` plus a self-contained `graph.html`: a force-directed view in your Omarchy theme's colors (if you use Omarchy), with search, a typed-only filter, and a side panel that lists each note's edges by type and opens the note in Obsidian.
 
 ## Commands
 
 ```
 weave.py candidates [-n N]   unlinked pairs that look related
+weave.py concepts [-n N]     notes whose concepts need naming, and the concept names in use
 weave.py entities            list people and deadline nodes
-weave.py apply               validate and apply links.json, entities.json, suggestions.json
+weave.py apply               validate and apply links.json, entities.json, suggestions.json, concepts-new.json
 weave.py report              write <state>/Weave Report.md
 weave.py undo <id>           reverse one link or new node from the ledger
 weave.py stats               links added, kept, undone, removed by hand, per relation
@@ -66,9 +72,18 @@ weave.py graph               export graph.json and graph.html; print hubs and co
 weave.py query node|path|search   ask the graph
 ```
 
+## Graph-first hook
+
+Agents grep by habit. `skill/scripts/nudge.sh` is a PreToolUse hook that gives the first vault search of a session (Grep, Glob, or a `grep`/`rg`/`find` in Bash) a one-time reminder of the three `query` commands. It never blocks, stays quiet once the session has run `weave.py query`, and skips searches of `.claude/`, `logs/`, and `.git/`. Needs `jq`. Add it to `<vault>/.claude/settings.json`:
+
+```json
+{"hooks": {"PreToolUse": [{"matcher": "Grep|Glob|Bash", "hooks": [{"type": "command",
+  "command": "f=\"$CLAUDE_PROJECT_DIR/.claude/skills/weave/scripts/nudge.sh\"; [ -f \"$f\" ] && bash \"$f\" || true"}]}]}}
+```
+
 ## Tests
 
-`python3 -m unittest discover tests` builds a throwaway vault and runs candidates, apply (good and bad quotes), contradiction superseding and its undo, queries, stats, and the graph export.
+`python3 -m unittest discover tests` builds a throwaway vault and runs candidates, apply (good and bad quotes), contradiction superseding and its undo, concepts, edge provenance, PDF nodes (when `pdftotext` is installed), the nudge hook, queries, stats, and the graph export.
 
 ## Guards
 
@@ -80,7 +95,7 @@ weave.py query node|path|search   ask the graph
 
 ## Related projects
 
-Weave borrows ideas from [Graphify](https://github.com/Graphify-Labs/graphify) (a queryable graph export with an HTML view), [Graphiti](https://github.com/getzep/graphiti) (invalidate old facts instead of deleting them), [Smart Connections](https://github.com/brianpetro/obsidian-smart-connections) (local embeddings for related notes), and [Breadcrumbs](https://github.com/SkepticMystic/breadcrumbs) (typed frontmatter links with implied reverses). Breadcrumbs can read weave's keys directly if you want its tree views inside Obsidian.
+Weave borrows ideas from [Graphify](https://github.com/Graphify-Labs/graphify) (a queryable graph export with an HTML view, concept nodes, EXTRACTED/INFERRED edge provenance, documents in the graph, and a hook that points agents at the graph), [Graphiti](https://github.com/getzep/graphiti) (invalidate old facts instead of deleting them), [Smart Connections](https://github.com/brianpetro/obsidian-smart-connections) (local embeddings for related notes), and [Breadcrumbs](https://github.com/SkepticMystic/breadcrumbs) (typed frontmatter links with implied reverses). Breadcrumbs can read weave's keys directly if you want its tree views inside Obsidian.
 
 ## License
 

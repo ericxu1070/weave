@@ -7,3 +7,5 @@ max_links = 10                       # content links per night (name-mention lin
 hub_degree = 25                      # index notes with more links than this don't count as a shared neighbor
 evidence = ["memory.md"]             # files the model may cite for nodes and suggestions; globs allowed
 embed_model = "BAAI/bge-small-en-v1.5"  # local embeddings for candidates and search (fastembed, via uv); "" = TF-IDF only
+pdfs = []                            # folders whose PDFs join the graph as read-only nodes (needs pdftotext), e.g. ["papers"]
+concept_min = 2                      # a concept becomes a graph node once this many notes name it

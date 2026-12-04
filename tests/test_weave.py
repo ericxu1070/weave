@@ -1,6 +1,7 @@
 """End-to-end tests on a throwaway vault. Run: python3 -m unittest discover tests"""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -124,6 +125,101 @@ class WeaveTest(unittest.TestCase):
         html = (self.state / "cache" / "graph.html").read_text()
         self.assertNotIn("/*DATA*/null", html)
         self.assertIn("--tint:", html)
+
+    def test_provenance_marks_weave_links_inferred_and_hand_links_extracted(self):
+        self.links([{"a": "Spectral Bias", "b": "Neural Tangent Kernel", "relation": "uses",
+                     "quote_a": "The eigenvalues of the neural tangent kernel set the rate",
+                     "quote_b": "training follows the neural tangent kernel", "reason": "r"}])
+        out = self.run_weave("query", "node", "Spectral Bias")
+        self.assertIn("uses: Neural Tangent Kernel [inferred]", out)
+        self.assertIn("related: Index\n", out)
+        self.assertIn("path confidence: INFERRED", self.run_weave("query", "path", "Spectral Bias", "Neural Tangent Kernel"))
+        self.run_weave("graph")
+        edges = json.loads((self.state / "cache" / "graph.json").read_text())["edges"]
+        conf = {(e["source"], e["type"]): e["confidence"] for e in edges}
+        self.assertEqual(conf[("Spectral Bias", "uses")], "inferred")
+        self.assertEqual(conf[("Spectral Bias", "related")], "extracted")
+
+    def test_apply_refuses_key_that_holds_a_plain_value(self):
+        p = self.root / "research/Spectral Bias.md"
+        p.write_text(p.read_text().replace("created: 2026-01-01", "created: 2026-01-01\nuses: pen and paper"))
+        out = self.links([{"a": "Spectral Bias", "b": "Neural Tangent Kernel", "relation": "uses",
+                           "quote_a": "The eigenvalues of the neural tangent kernel set the rate",
+                           "quote_b": "training follows the neural tangent kernel", "reason": "r"}])
+        self.assertIn("already has a plain uses: value", out)
+        self.assertNotIn("[[Neural Tangent Kernel]]", p.read_text())
+
+    def test_concepts_join_notes_at_a_shared_node(self):
+        self.assertIn("Spectral Bias.md", self.run_weave("concepts"))
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "concepts-new.json").write_text(json.dumps([
+            {"note": "Spectral Bias", "concepts": [
+                {"name": "NTK eigenvalues", "quote": "The eigenvalues of the neural tangent kernel set the rate"},
+                {"name": "made up", "quote": "this sentence is not in the note at all"}]},
+            {"note": "Neural Tangent Kernel", "concepts": [
+                {"name": "ntk Eigenvalues", "quote": "The eigenvalues of the neural tangent kernel set the convergence"}]},
+            {"note": "Cooking", "concepts": []}]))
+        out = self.run_weave("apply")
+        self.assertIn("concepts for 3 notes", out)
+        self.assertIn("quote not in note", out)
+        node = self.run_weave("query", "node", "NTK eigenvalues")
+        self.assertIn("covered-by: Neural Tangent Kernel [inferred]; Spectral Bias [inferred]", node)
+        self.assertIn("0 notes to name concepts for", self.run_weave("concepts"))
+        p = self.root / "projects/Cooking.md"
+        p.write_text(p.read_text() + "Add salt at the end.\n")
+        self.assertIn("projects/Cooking.md", self.run_weave("concepts"))
+
+    @unittest.skipUnless(shutil.which("pdftotext"), "needs pdftotext (poppler)")
+    def test_pdf_is_a_read_only_node_notes_can_be_drawn_from(self):
+        (self.root / "papers").mkdir()
+        pdf = self.root / "papers" / "ntk-paper.pdf"
+        pdf.write_bytes(tiny_pdf("Infinite width networks train like kernel regression with the NTK"))
+        cfg = self.root / ".claude" / "weave.toml"
+        cfg.write_text(cfg.read_text() + 'pdfs = ["papers"]\n')
+        self.assertIn("ntk-paper.pdf", self.run_weave("query", "search", "kernel regression infinite width", "-k", "1"))
+        out = self.links([
+            {"a": "Neural Tangent Kernel", "b": "ntk-paper.pdf", "relation": "drawn-from",
+             "quote_a": "In the infinite width limit, training follows the neural tangent kernel",
+             "quote_b": "Infinite width networks train like kernel regression", "reason": "source"},
+            {"a": "ntk-paper.pdf", "b": "Spectral Bias", "relation": "uses",
+             "quote_a": "Infinite width networks train like kernel regression",
+             "quote_b": "The eigenvalues of the neural tangent kernel set the rate", "reason": "x"}])
+        self.assertIn("a is a PDF", out)
+        self.assertIn('drawn-from:\n  - "[[ntk-paper.pdf]]"', self.note("research/Neural Tangent Kernel.md"))
+        self.assertIn("basis-for: Neural Tangent Kernel [inferred]", self.run_weave("query", "node", "ntk-paper.pdf"))
+        self.assertTrue(pdf.read_bytes().startswith(b"%PDF"))
+
+    def test_nudge_hook_reminds_once_and_not_after_a_query(self):
+        hook = SCRIPT.parent / "nudge.sh"
+        env = {**os.environ, "XDG_RUNTIME_DIR": str(self.root)}
+
+        def call(sid, tool, inp):
+            r = subprocess.run(["bash", str(hook)], input=json.dumps({"session_id": sid, "tool_name": tool, "tool_input": inp}),
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        self.assertIn("weave.py query search", call("s1", "Grep", {"pattern": "x"}))
+        self.assertEqual(call("s1", "Grep", {"pattern": "y"}), "")
+        self.assertEqual(call("s2", "Grep", {"pattern": "x", "path": ".claude/skills"}), "")
+        call("s2", "Bash", {"command": "python3 weave.py query node X"})
+        self.assertEqual(call("s2", "Bash", {"command": "grep -r foo ."}), "")
+        self.assertIn("additionalContext", call("s3", "Bash", {"command": "cd x && rg foo"}))
+
+
+def tiny_pdf(text):
+    """A one-page PDF with one line of text, xref offsets computed so pdftotext reads it."""
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"]
+    stream = f"BT /F1 10 Tf 20 700 Td ({text}) Tj ET".encode()
+    objs += [b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream), b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offs = bytearray(b"%PDF-1.4\n"), []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (i, o)
+    x = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offs)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+    return bytes(out)
 
 
 if __name__ == "__main__":

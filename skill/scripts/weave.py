@@ -5,8 +5,9 @@ Deterministic half of the weave skill. The model reads the candidates, judges th
 JSON; this script validates every claim against the files and is the only thing that edits them.
 
   weave.py candidates [-n N]   unlinked, related-looking note pairs (prints them, saves state)
+  weave.py concepts [-n N]     notes whose concepts need (re)naming, plus the concept names in use
   weave.py entities           list people and deadline nodes
-  weave.py apply              apply links.json, entities.json, suggestions.json from the state dir
+  weave.py apply              apply links.json, entities.json, suggestions.json, concepts-new.json
   weave.py report             write the morning report (and refresh the graph export)
   weave.py undo ID            reverse one ledger entry
   weave.py stats              accept, undo, and hand-removal rates per relation
@@ -24,6 +25,7 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tomllib
 from collections import Counter, defaultdict, deque
@@ -32,12 +34,12 @@ from pathlib import Path
 
 ROOT = Path.cwd()
 TODAY = dt.date.today().isoformat()
-RELATIONS = ("uses", "extends", "contradicts", "applies-to", "people", "deadlines")
+RELATIONS = ("uses", "extends", "contradicts", "applies-to", "drawn-from", "people", "deadlines")
 # Every edge type in the graph and the name it reads as from the other end (Breadcrumbs-style implied edges).
 INVERSE = {"related": "related", "uses": "used-by", "extends": "extended-by", "contradicts": "contradicted-by",
-           "applies-to": "applied-in", "people": "involved-in", "deadlines": "deadline-of",
-           "superseded-by": "supersedes", "links": "linked-from"}
-TYPED = tuple(k for k in INVERSE if k != "links")
+           "applies-to": "applied-in", "drawn-from": "basis-for", "people": "involved-in", "deadlines": "deadline-of",
+           "superseded-by": "supersedes", "links": "linked-from", "covers": "covered-by"}
+TYPED = tuple(k for k in INVERSE if k not in ("links", "covers"))  # frontmatter keys; `covers` comes from concepts.json
 PERSON_ROLES = ("faculty", "instructor", "ta", "staff", "advisor", "collaborator", "recruiter", "admissions")
 LINK = re.compile(r"\[\[([^\]|#]+)")
 WORD = re.compile(r"[a-z][a-z0-9]{2,}")
@@ -56,6 +58,8 @@ def config():
     c.setdefault("hub_degree", 25)
     c.setdefault("evidence", ["memory.md"])
     c.setdefault("embed_model", "BAAI/bge-small-en-v1.5")  # "" = TF-IDF only
+    c.setdefault("pdfs", [])  # folders whose PDFs join the graph as read-only nodes (text via pdftotext)
+    c.setdefault("concept_min", 2)  # a concept becomes a graph node once this many notes cover it
     c["state"] = ROOT / c["state"]
     c["cache"] = c["state"] / "cache"  # derived files: embeddings, graph.json, graph.html
     c["cache"].mkdir(parents=True, exist_ok=True)
@@ -135,7 +139,26 @@ def load_notes(c):
             text = p.read_text(encoding="utf-8", errors="replace")
             fm, body = split_fm(text)
             notes[p.stem] = {"path": p, "rel": rel, "fm": fm, "body": body, "text": text}
+    for folder in c["pdfs"] if shutil.which("pdftotext") else []:
+        for p in sorted((ROOT / folder).rglob("*.pdf")):
+            rel = p.relative_to(ROOT).as_posix()
+            if any(rel.startswith(x) for x in c["exclude"]) or "/." in "/" + rel or p.name in notes:
+                continue
+            text = pdf_text(c, p).read_text(errors="replace")
+            if text.strip():  # Obsidian links a PDF by its file name, extension included
+                notes[p.name] = {"path": p, "rel": rel, "fm": ["kind: pdf"], "body": text, "text": text, "pdf": True}
     return notes
+
+
+def pdf_text(c, p):
+    """Text of a PDF's first 30 pages, extracted once into the cache and redone when the PDF changes."""
+    out = c["cache"] / "pdf" / (p.relative_to(ROOT).as_posix().replace("/", "__") + ".txt")
+    if not out.exists() or out.stat().st_mtime < p.stat().st_mtime:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run(["pdftotext", "-l", "30", "-enc", "UTF-8", str(p), str(out)], capture_output=True)
+        if r.returncode or not out.exists():
+            out.write_text("")  # unreadable (scanned or encrypted): empty, so it is not retried every run
+    return out
 
 
 def graph(notes):
@@ -255,6 +278,10 @@ def candidates(c, n):
     for a, b in combinations(sorted(notes), 2):
         if b in adj[a] or (a, b) in tried or (adj[a] - hubs) & (adj[b] - hubs) or shape(a) == shape(b):
             continue
+        if notes[a].get("pdf"):  # a gets the link, so it must be a note; two PDFs are never paired
+            if notes[b].get("pdf"):
+                continue
+            a, b = b, a
         s = sim(a, b)
         if notes[a]["rel"].split("/")[0] != notes[b]["rel"].split("/")[0]:
             s *= bonus  # cross-folder links are the surprising ones
@@ -272,13 +299,15 @@ def candidates(c, n):
         per[a] += 1
         per[b] += 1
         out.append({"a": a, "b": b, "a_path": notes[a]["rel"], "b_path": notes[b]["rel"], "score": round(s, 3)})
+        if notes[b].get("pdf"):
+            out[-1]["b_text"] = pdf_text(c, notes[b]["path"]).relative_to(ROOT).as_posix()
         if len(out) >= n:
             break
     out += mention_candidates(c, notes, adj)
     (c["state"] / "candidates.json").write_text(json.dumps(out, indent=1))
     for i, p in enumerate(out):
         tag = f"mention of {p['b']}" if p.get("mention") else f"{p['score']:.3f}"
-        print(f"{i:2d}  [{tag}]  {p['a_path']}  <->  {p['b_path']}")
+        print(f"{i:2d}  [{tag}]  {p['a_path']}  <->  {p['b_path']}" + (f"  (PDF text: {p['b_text']})" if p.get("b_text") else ""))
     print(f"\n{len(out)} candidates ({method}) -> {c['state'].relative_to(ROOT)}/candidates.json")
     print(f"Write decisions to {c['state'].relative_to(ROOT)}/links.json")
 
@@ -291,7 +320,7 @@ def mention_candidates(c, notes, adj):
             continue
         names = [e] + [a for a in fm_list_plain(d["fm"], "aliases") if len(a) >= 5]
         for n, nd in notes.items():
-            if n == e or e in adj[n] or nd["rel"].startswith(c["entities"] + "/"):
+            if n == e or e in adj[n] or nd["rel"].startswith(c["entities"] + "/") or nd.get("pdf"):
                 continue
             if any(re.search(rf"\b{re.escape(x)}\b", nd["body"]) for x in names):
                 out.append({"a": n, "b": e, "a_path": nd["rel"], "b_path": d["rel"], "mention": True})
@@ -309,6 +338,69 @@ def fm_list_plain(fm, key):
         elif on:
             on = False
     return [x for x in out if x]
+
+
+# ---------- concepts ----------
+
+def body_hash(d):
+    return hashlib.sha1(d["body"].encode()).hexdigest()[:12]
+
+
+def concept_store(c):
+    p = c["state"] / "concepts.json"
+    return json.loads(p.read_text()) if p.exists() else {}
+
+
+def concept_notes(c, notes):
+    """Notes the model names concepts for: markdown notes outside the entity folders, index notes excluded."""
+    return {n: d for n, d in notes.items() if not d.get("pdf") and not is_index(n) and not d["rel"].startswith(c["entities"] + "/")}
+
+
+def concepts(c, n):
+    notes = concept_notes(c, load_notes(c))
+    store = concept_store(c)
+    todo = [k for k in sorted(notes) if store.get(k, {}).get("h") != body_hash(notes[k])][:n]
+    names, count = concept_names(store, notes)
+    print("Concept names in use (reuse these spellings):")
+    print("  " + ("; ".join(f"{names[k]} ({count[k]})" for k in sorted(count, key=lambda k: (-count[k], k))[:120]) or "none yet"))
+    print(f"\n{len(todo)} note{'s' * (len(todo) != 1)} to name concepts for ({sum(1 for k in notes if store.get(k, {}).get('h') == body_hash(notes[k]))} of {len(notes)} current):")
+    for k in todo:
+        print(f"  {notes[k]['rel']}")
+    print(f"\nWrite {c['state'].relative_to(ROOT)}/concepts-new.json")
+
+
+def concept_names(store, notes):
+    """Concept key -> display spelling (the most used one), and key -> number of notes covering it."""
+    spell, count = defaultdict(Counter), Counter()
+    for n, e in store.items():
+        if n in notes:
+            for x in {norm(x) for x in e["concepts"]}:
+                count[x] += 1
+            for x in e["concepts"]:
+                spell[norm(x)][x] += 1
+    return {k: v.most_common(1)[0][0] for k, v in spell.items()}, count
+
+
+def apply_concepts(c, items, results):
+    notes = concept_notes(c, load_notes(c))
+    store = concept_store(c)
+    for e in items:
+        n, cs = e.get("note"), e.get("concepts", [])
+        why = None if n in notes else "unknown note"
+        why = why or (None if isinstance(cs, list) and len(cs) <= 8 else "concepts must be a list of at most 8")
+        good = []
+        for x in cs if not why else []:
+            name, quote = (x.get("name") or "").strip(), x.get("quote", "")
+            if re.fullmatch(r"[^\[\]|#\n]{3,60}", name) and quoted(quote, notes[n]["text"]):
+                good.append(name)
+            else:
+                results["rejected"].append({"name": f"{n}: {name}", "why": "concept name malformed or quote not in note"})
+        if why:
+            results["rejected"].append({"name": n, "why": why})
+            continue
+        store[n] = {"h": body_hash(notes[n]), "concepts": good}  # [] is a valid answer: nothing specific here
+        results["concepts"].append(n)
+    (c["state"] / "concepts.json").write_text(json.dumps(store, indent=0, ensure_ascii=False, sort_keys=True))
 
 
 # ---------- ledger ----------
@@ -338,8 +430,9 @@ def read_json(c, name):
 
 
 def apply(c):
-    results = {"links": [], "rejected": [], "entities": [], "suggestions": []}
+    results = {"links": [], "rejected": [], "entities": [], "suggestions": [], "concepts": []}
     apply_entities(c, read_json(c, "entities.json"), results)
+    apply_concepts(c, read_json(c, "concepts-new.json"), results)
     notes = load_notes(c)  # reload: new entity nodes can be link targets
     adj = graph(notes)
     added = 0
@@ -349,12 +442,16 @@ def apply(c):
             record(c, {"kind": "judged", "pair": sorted([a, b])})
             continue
         why = (None if a in notes and b in notes else "unknown note")
+        why = why or (None if not notes[a].get("pdf") else "a is a PDF; links are written into notes only")
         why = why or (None if rel in RELATIONS else f"bad relation {rel}")
         why = why or (None if b not in adj[a] else "already linked")
         why = why or (None if quoted(d.get("quote_a", ""), notes[a]["text"]) else "quote_a not in note")
+        why = why or (None if not any(re.match(rf"{re.escape(rel)}:\s*[^\s\[]", l) for l in notes[a]["fm"] or [])
+                      else f"{a} already has a plain {rel}: value")
         why = why or (None if quoted(d.get("quote_b", ""), notes[b]["text"]) else "quote_b not in note")
         stale = d.get("stale")
         why = why or (None if not stale or (rel == "contradicts" and stale in (a, b)) else "stale must be a or b of a contradicts")
+        why = why or (None if not stale or not notes[stale].get("pdf") else "stale is a PDF, which weave never edits")
         mention = rel in ("people", "deadlines")  # name-match links: verified by quote, not capped
         why = why or (None if mention or added < c["max_links"] else "nightly cap")
         if why:
@@ -396,7 +493,7 @@ def apply(c):
         print(f"UNJUDGED: {len(left)} of {len(cands)} candidates have no decision yet. Judge them and run apply again:")
         for p in left:
             print(f"  {p['a']}  <->  {p['b']}")
-    print(f"links {len(results['links'])}, entities {len(results['entities'])}, "
+    print(f"links {len(results['links'])}, entities {len(results['entities'])}, concepts for {len(results['concepts'])} notes, "
           f"suggestions {len(results['suggestions'])}, rejected {len(results['rejected'])}")
     for r in results["rejected"]:
         print("  rejected:", r.get("a") or r.get("name") or r.get("title"), "->", r.get("b", ""), ":", r["why"])
@@ -527,7 +624,7 @@ def report(c):
                  f"All time: {st['kept']} of {st['added']} links kept ({st['undone']} undone, {st['by_hand']} removed by hand).")
     (c["state"] / "Weave Report.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
-    export_graph(c, notes)
+    export_graph(c)
 
 
 # ---------- graph: export, query, stats ----------
@@ -548,12 +645,50 @@ def edges(notes):
     return [(a, k, b) for (a, b), k in out.items()]
 
 
+def inferred(c):
+    """Edges weave wrote and nobody undid (the model judged them): (source, type, target)."""
+    led = ledger(c)
+    undone = {e["of"] for e in led if e.get("kind") == "undo"}
+    out = set()
+    for e in led:
+        if e.get("kind") == "link" and e["id"] not in undone:
+            out.add((e["note"], e["key"], e["target"]))
+            if e.get("stale"):
+                out.add((e["stale"], "superseded-by", e["newer"]))
+    return out
+
+
+def full_graph(c):
+    """Notes and PDFs, plus concept nodes from concepts.json; every edge with its provenance.
+
+    EXTRACTED: written in a file by hand (body wikilinks, `related`, typed keys you added yourself).
+    INFERRED: judged by the model (links weave wrote, and every concept edge)."""
+    notes = load_notes(c)
+    es = edges(notes)
+    store = concept_store(c)
+    names, count = concept_names(store, notes)
+    lower = {n.lower(): n for n in notes}
+    for k, name in names.items():
+        if count[k] < c["concept_min"] and k not in lower:
+            continue
+        node = lower.get(k)
+        if not node:  # a concept that is not already a note becomes a node of its own
+            node = name
+            notes[node] = {"path": None, "rel": "", "fm": ["kind: concept"], "body": "", "text": "", "concept": True}
+        for n, e in store.items():
+            if n in notes and n != node and k in {norm(x) for x in e["concepts"]}:
+                es.append((n, "covers", node))
+    inf = inferred(c) | {e for e in es if e[1] == "covers"}
+    return notes, [(a, k, b, "inferred" if (a, k, b) in inf else "extracted") for a, k, b in es]
+
+
 def neighbors(notes, es=None):
-    """note -> [(type as read from this note, other note)], inverse names on incoming edges."""
+    """note -> [(type as read from this note, other note, provenance)], inverse names on incoming edges."""
     nb = defaultdict(list)
-    for a, k, b in es or edges(notes):
-        nb[a].append((k, b))
-        nb[b].append((INVERSE[k], a))
+    for a, k, b, *conf in es or edges(notes):
+        conf = conf[0] if conf else "extracted"
+        nb[a].append((k, b, conf))
+        nb[b].append((INVERSE[k], a, conf))
     return nb
 
 
@@ -580,11 +715,11 @@ def resolve(notes, name):
 
 def describe(notes, n, nb, typed_only=False):
     d = notes[n]
-    info = [d["rel"]] + [f"{k} {v}" for k in ("kind", "role", "org", "due", "state") if (v := fm_scalar(d["fm"], k))]
+    info = [x for x in [d["rel"]] if x] + [f"{k} {v}" for k in ("kind", "role", "org", "due", "state") if (v := fm_scalar(d["fm"], k))]
     lines = [f"# {n}  ({', '.join(info)})"]
     groups = defaultdict(list)
-    for k, o in nb[n]:
-        groups[k].append(o)
+    for k, o, conf in nb[n]:
+        groups[k].append(o + (" [inferred]" if conf == "inferred" else ""))
     order = list(INVERSE) + list(INVERSE.values())
     for k in sorted(groups, key=lambda k: (k in ("links", "linked-from"), order.index(k))):
         if typed_only and k in ("links", "linked-from"):
@@ -594,32 +729,36 @@ def describe(notes, n, nb, typed_only=False):
 
 
 def query_node(c, name):
-    notes = load_notes(c)
+    notes, es = full_graph(c)
     n = resolve(notes, name)
-    print(describe(notes, n, neighbors(notes)))
+    print(describe(notes, n, neighbors(notes, es)))
+    print("  ([inferred] = judged by the model; unmarked = written in the files by hand)")
 
 
 def query_path(c, a, b):
-    notes = load_notes(c)
+    notes, es = full_graph(c)
     a, b = resolve(notes, a), resolve(notes, b)
-    nb = neighbors(notes)
-    hubs = {n for n, v in nb.items() if len({o for _, o in v}) > c["hub_degree"] or is_index(n)} - {a, b}
+    nb = neighbors(notes, es)
+    hubs = {n for n, v in nb.items() if len({o for _, o, _ in v}) > c["hub_degree"] or is_index(n)} - {a, b}
     prev, q = {a: None}, deque([a])
     while q and b not in prev:
         x = q.popleft()
-        for k, y in nb[x]:
+        # hand-written edges first, so the path found is the best-attested one among the shortest
+        for k, y, conf in sorted(nb[x], key=lambda e: e[2] == "inferred"):
             if y not in prev and y not in hubs:
-                prev[y] = (x, k)
+                prev[y] = (x, k, conf)
                 q.append(y)
     if b not in prev:
         sys.exit(f"no path from {a} to {b} that avoids hub notes ({len(hubs)} hubs skipped)")
-    steps, x = [], b
+    steps, confs, x = [], [], b
     while prev[x]:
-        p, k = prev[x]
-        steps.append(f"{p}  --{k}-->  {x}")
+        p, k, conf = prev[x]
+        steps.append(f"{p}  --{k}-->  {x}" + ("  [inferred]" if conf == "inferred" else ""))
+        confs.append(conf)
         x = p
-    print(f"{len(steps)} steps (index notes with more than {c['hub_degree']} links skipped):")
+    print(f"{len(steps)} steps (hubs with more than {c['hub_degree']} links and index notes skipped):")
     print("\n".join("  " + s for s in reversed(steps)))
+    print(f"path confidence: {'INFERRED' if 'inferred' in confs else 'EXTRACTED'} (its weakest hop)")
 
 
 def query_search(c, text, k):
@@ -634,11 +773,12 @@ def query_search(c, text, k):
         has = {n: set(WORD.findall(f"{n}\n{b}".lower())) for n, b in bodies.items()}
         df = Counter(w for ws in has.values() for w in ws)
         score = {n: sum(math.log(1 + len(notes) / df[w]) for w in words if w in ws) for n, ws in has.items()}
-    nb = neighbors(notes)
+    full, es = full_graph(c)
+    nb = neighbors(full, es)
     print(f"Top {k} for {text!r} ({'embeddings' if emb else 'tf-idf'}):\n")
     for n in sorted(score, key=score.get, reverse=True)[:k]:
-        print(describe(notes, n, nb, typed_only=True).replace("# ", f"# {score[n]:.2f}  ", 1))
-        plain = sorted({o for t, o in nb[n] if t in ("links", "linked-from")})
+        print(describe(full, n, nb, typed_only=True).replace("# ", f"# {score[n]:.2f}  ", 1))
+        plain = sorted({o for t, o, _ in nb[n] if t in ("links", "linked-from")})
         if plain:
             print(f"  links: {len(plain)} note{'s' * (len(plain) > 1)}, e.g. " + "; ".join(plain[:4]))
         print()
@@ -652,7 +792,7 @@ def communities(nodes, nb, hubs):
         for n in sorted(nodes):
             if n in hubs:
                 continue
-            cnt = Counter(label[o] for _, o in nb[n] if o not in hubs)
+            cnt = Counter(label[o] for _, o, _ in nb[n] if o not in hubs)
             if cnt:
                 best = min(cnt, key=lambda l: (-cnt[l], l))
                 if cnt[best] > cnt.get(label[n], 0) and best != label[n]:
@@ -662,11 +802,10 @@ def communities(nodes, nb, hubs):
     return label
 
 
-def export_graph(c, notes=None, quiet=True):
-    notes = notes or load_notes(c)
-    es = edges(notes)
+def export_graph(c, quiet=True):
+    notes, es = full_graph(c)
     nb = neighbors(notes, es)
-    deg = {n: len({o for _, o in nb[n]}) for n in notes}
+    deg = {n: len({o for _, o, _ in nb[n]}) for n in notes}
     hubs = {n for n in notes if deg[n] > c["hub_degree"] or is_index(n)}
     label = communities(notes, nb, hubs)
     members = defaultdict(list)
@@ -679,15 +818,17 @@ def export_graph(c, notes=None, quiet=True):
                        "community": name[label[n]], "index": is_index(n), "superseded": bool(fm_lists(notes[n]["fm"]).get("superseded-by")),
                        **({"due": fm_scalar(notes[n]["fm"], "due"), "state": fm_scalar(notes[n]["fm"], "state")} if kind(n) == "deadline" else {})}
                       for n in sorted(notes)],
-            "edges": [{"source": a, "target": b, "type": k} for a, k, b in es],
+            "edges": [{"source": a, "target": b, "type": k, "confidence": conf} for a, k, b, conf in es],
             "inverse": INVERSE}
     (c["cache"] / "graph.json").write_text(json.dumps(data, indent=0))
     html = (Path(__file__).parent / "graph.html").read_text()
     (c["cache"] / "graph.html").write_text(html.replace("/*THEME*/", theme_css()).replace("/*DATA*/null", json.dumps(data)))
     if quiet:
         return
-    typed = Counter(k for _, k, _ in es)
-    print(f"{len(notes)} notes, {len(es)} edges: " + ", ".join(f"{k} {v}" for k, v in typed.most_common()))
+    typed = Counter(k for _, k, _, _ in es)
+    kinds = Counter(kind(n) for n in notes)
+    print(", ".join(f"{k} {v}" for k, v in kinds.most_common()) + f"; {len(es)} edges: " + ", ".join(f"{k} {v}" for k, v in typed.most_common()))
+    print(f"edge provenance: {sum(e[3] == 'extracted' for e in es)} extracted, {sum(e[3] == 'inferred' for e in es)} inferred")
     print("hubs (skipped by `query path`; index notes also hidden in graph.html): " + "; ".join(f"{n} ({deg[n]})" for n in sorted(hubs, key=deg.get, reverse=True)))
     big = sorted((m for m in members.values() if len(m) >= 3), key=len, reverse=True)
     print(f"{len(big)} communities of 3+ notes:")
@@ -791,6 +932,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("candidates").add_argument("-n", type=int, default=25)
+    sub.add_parser("concepts").add_argument("-n", type=int, default=40)
     for cmd in ("entities", "apply", "report", "stats", "graph"):
         sub.add_parser(cmd)
     sub.add_parser("undo").add_argument("id")
@@ -810,7 +952,7 @@ def main():
         {"node": lambda: query_node(c, a.name), "path": lambda: query_path(c, a.a, a.b),
          "search": lambda: query_search(c, " ".join(a.text), a.k)}[a.mode]()
         return
-    {"candidates": lambda: candidates(c, a.n), "entities": lambda: entities(c), "apply": lambda: apply(c),
+    {"candidates": lambda: candidates(c, a.n), "concepts": lambda: concepts(c, a.n), "entities": lambda: entities(c), "apply": lambda: apply(c),
      "report": lambda: report(c), "undo": lambda: undo(c, a.id), "stats": lambda: stats(c),
      "graph": lambda: export_graph(c, quiet=False)}[a.cmd]()
 
