@@ -101,6 +101,8 @@ def fm_scalar(fm, key):
 def add_to_list(text, key, target):
     """Add "[[target]]" to frontmatter list `key`, creating the key if needed."""
     fm, body = split_fm(text)
+    if fm is None:  # note without frontmatter: start one
+        fm, body = [], "\n" + text
     item = f'  - "[[{target}]]"'
     i = next((n for n, l in enumerate(fm) if re.match(rf"{re.escape(key)}:", l)), None)
     if i is None:
@@ -117,6 +119,8 @@ def add_to_list(text, key, target):
 
 def remove_from_list(text, key, target):
     fm, body = split_fm(text)
+    if fm is None:
+        return text
     out, cur = [], None
     for l in fm:
         m = re.match(r"([A-Za-z][\w-]*):", l)
@@ -126,6 +130,8 @@ def remove_from_list(text, key, target):
     i = next((n for n, l in enumerate(out) if l == f"{key}:"), None)
     if i is not None and (i + 1 == len(out) or not out[i + 1].startswith("  ")):
         del out[i]
+    if not out:  # frontmatter was created by add_to_list: drop it again
+        return body[1:]
     return "---\n" + "\n".join(out) + "\n---" + body
 
 
@@ -560,6 +566,8 @@ def apply_entities(c, items, results):
 
 def set_scalar(text, key, value):
     fm, body = split_fm(text)
+    if fm is None:
+        return text
     fm = [f"{key}: {value}" if re.match(rf"{key}:", l) else l for l in fm]
     return "---\n" + "\n".join(fm) + "\n---" + body
 

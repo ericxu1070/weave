@@ -219,6 +219,15 @@ class WeaveTest(unittest.TestCase):
         done = sorted(p.name for p in self.state.glob("links.*.done.json"))
         self.assertEqual(len(done), 2, done)
 
+    def test_link_to_note_without_frontmatter_adds_it_and_undo_restores(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        import weave
+        plain = "# Plain\nno frontmatter here\n"
+        added = weave.add_to_list(plain, "related", "B")
+        self.assertEqual(added, '---\nrelated:\n  - "[[B]]"\n---\n' + plain)
+        self.assertEqual(weave.remove_from_list(added, "related", "B"), plain)
+        self.assertEqual(weave.remove_from_list(plain, "related", "B"), plain)
+
 
 def tiny_pdf(text):
     """A one-page PDF with one line of text, xref offsets computed so pdftotext reads it."""
