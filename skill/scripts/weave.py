@@ -550,7 +550,7 @@ def apply_entities(c, items, results):
             text = p.read_text()
             if kind == "deadline":
                 text = set_scalar(text, "due", e["due"])
-                if e.get("state") in ("open", "done", "missed"):
+                if e.get("state") in ("open", "done", "missed", "dropped"):
                     text = set_scalar(text, "state", e["state"])
             for t in links:
                 if t not in fm_lists(split_fm(text)[0]).get("applies-to", []):

@@ -50,7 +50,7 @@ The bar is the vault's own link rule: a shared method, theorem, dataset, failure
    Names are file names without `.md`. Copy quotes character for character from the file (markdown emphasis is ignored when matching). `a` is the note that gets the link.
 
 3. **Nodes.** Run `python3 .claude/skills/weave/scripts/weave.py entities` to see the existing people and deadline nodes. Read the evidence files listed under `evidence` in the config (by default the memory file and the newest daily brief). Write `<state>/entities.json` for:
-   - a **deadline** that has an explicit date in the evidence and no node yet, or an existing node whose date moved or that the evidence shows was done or missed;
+   - a **deadline** that has an explicit date in the evidence and no node yet, or an existing node whose date moved or that the evidence shows was done or missed. A node whose item the evidence shows was replaced (a switched program, a renamed task) or abandoned gets `"state": "dropped"`, and the replacement gets its own node. Check every open or done node against the evidence for this, not only the ones the evidence names;
    - a **person** who is faculty, an instructor, a TA, staff, an advisor, a collaborator, a recruiter, or admissions, who matters to an open item, and whose name already appears in a vault note.
 
    ```json

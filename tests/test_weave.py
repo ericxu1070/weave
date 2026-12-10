@@ -219,6 +219,21 @@ class WeaveTest(unittest.TestCase):
         done = sorted(p.name for p in self.state.glob("links.*.done.json"))
         self.assertEqual(len(done), 2, done)
 
+    def test_dropped_deadline_keeps_its_node_but_leaves_the_report(self):
+        import datetime as dt
+        soon = (dt.date.today() + dt.timedelta(days=5)).isoformat()
+        (self.root / "memory.md").write_text("# Memory\nGeophysics app due soon. Switched to ICME instead.\n")
+        def entity(state, quote):
+            self.state.mkdir(parents=True, exist_ok=True)
+            (self.state / "entities.json").write_text(json.dumps([{"kind": "deadline", "name": "Geophysics App",
+                "due": soon, "state": state, "summary": "s", "quote": quote, "source": "memory.md"}]))
+            self.run_weave("apply")
+            self.run_weave("report")
+            return (self.state / "Weave Report.md").read_text()
+        self.assertIn("## Deadlines", entity("open", "Geophysics app due soon."))
+        self.assertNotIn("## Deadlines", entity("dropped", "Switched to ICME instead."))
+        self.assertIn("state: dropped", self.note("entities/Deadlines/Geophysics App.md"))
+
     def test_link_to_note_without_frontmatter_adds_it_and_undo_restores(self):
         sys.path.insert(0, str(SCRIPT.parent))
         import weave
