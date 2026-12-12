@@ -15,11 +15,14 @@ JSON; this script validates every claim against the files and is the only thing 
   weave.py query node NAME    every edge of one note, typed, with inverse names
   weave.py query path A B     shortest chain of links between two notes
   weave.py query search TEXT  notes closest to TEXT, each with its typed neighbors
+  weave.py mcp [--vault DIR]  read-only MCP server on stdio: search, get_note, node, path
 """
 import argparse
+import contextlib
 import datetime as dt
 import difflib
 import hashlib
+import io
 import json
 import math
 import os
@@ -27,6 +30,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import tomllib
 from collections import Counter, defaultdict, deque
 from itertools import combinations
@@ -140,7 +144,7 @@ def load_notes(c):
     for inc in c["include"]:
         for p in (ROOT / inc).rglob("*.md"):
             rel = p.relative_to(ROOT).as_posix()
-            if any(rel.startswith(x) for x in c["exclude"]) or "/." in "/" + rel:
+            if hidden(c, p):
                 continue
             text = p.read_text(encoding="utf-8", errors="replace")
             fm, body = split_fm(text)
@@ -148,12 +152,26 @@ def load_notes(c):
     for folder in c["pdfs"] if shutil.which("pdftotext") else []:
         for p in sorted((ROOT / folder).rglob("*.pdf")):
             rel = p.relative_to(ROOT).as_posix()
-            if any(rel.startswith(x) for x in c["exclude"]) or "/." in "/" + rel or p.name in notes:
+            if hidden(c, p) or p.name in notes:
                 continue
             text = pdf_text(c, p).read_text(errors="replace")
             if text.strip():  # Obsidian links a PDF by its file name, extension included
                 notes[p.name] = {"path": p, "rel": rel, "fm": ["kind: pdf"], "body": text, "text": text, "pdf": True}
     return notes
+
+
+def hidden(c, p):
+    """True for a file outside the graph: excluded, in a dot folder, guarded (MCP), or a symlink to such a file or
+    out of the vault. A symlinked include or pdfs folder is fine: the config named it."""
+    root, real = ROOT.resolve(), p.resolve()
+    rels = {p.relative_to(ROOT).as_posix()}
+    if real.is_relative_to(root):
+        rels.add(real.relative_to(root).as_posix())
+    elif not any(real.is_relative_to((ROOT / x).resolve()) for x in c["include"] + c["pdfs"]):
+        return True
+    return any(any(rel.startswith(x) for x in c["exclude"]) or "/." in "/" + rel
+               or any(rel.startswith(g) and not any(rel.startswith(a) for a in ok) for g, ok in c.get("guard", ()))
+               for rel in rels)
 
 
 def pdf_text(c, p):
@@ -776,10 +794,10 @@ def query_path(c, a, b):
     print(f"path confidence: {'INFERRED' if 'inferred' in confs else 'EXTRACTED'} (its weakest hop)")
 
 
-def query_search(c, text, k):
+def query_search(c, text, k, semantic=True):
     notes = load_notes(c)
     bodies = clean_bodies(notes)
-    emb = embeddings(c, notes, bodies)
+    emb = embeddings(c, notes, bodies) if semantic else None
     if emb:
         qv = [float(x) for x in next(iter(embed_model(c).query_embed([text])))]
         score = {n: dot(qv, v) for n, v in emb.items()}
@@ -943,6 +961,78 @@ def entities(c):
             print(f"{k:8} {n}  ({extra}, {fm_scalar(d['fm'], 'state') or ''})")
 
 
+# ---------- MCP server ----------
+
+GUARDED = ("archive", "raw", ".obsidian")  # never served unless include or pdfs names the folder (or a subfolder)
+CAPTURE = threading.Lock()
+
+
+def mcp_config(vault):
+    """Config for serving `vault`: weave.toml as usual, plus the guarded folders excluded unless the config names them."""
+    global ROOT
+    ROOT = Path(vault).expanduser().resolve()
+    if not ROOT.is_dir():
+        sys.exit(f"no vault at {ROOT}")
+    c = config()
+    named = [Path(x).as_posix().strip("/") + "/" for x in c["include"] + c["pdfs"]]
+    c["guard"] = [(g + "/", [a for a in named if a.startswith(g + "/")]) for g in GUARDED]
+    return c
+
+
+def captured(fn, *args):
+    """What a printing query prints; its sys.exit message (no such note, no path) comes back as text."""
+    buf = io.StringIO()
+    with CAPTURE, contextlib.redirect_stdout(buf):
+        try:
+            fn(*args)
+        except SystemExit as e:
+            if e.code not in (None, 0):
+                return str(e.code)
+    return buf.getvalue()
+
+
+def get_note(c, name, start=1, end=None):
+    notes = load_notes(c)
+    n = resolve(notes, name)
+    lines = notes[n]["text"].splitlines()
+    a, b = start, len(lines) if end is None else min(end, len(lines))
+    if lines and not 1 <= a <= b:
+        sys.exit(f"{n} has lines 1-{len(lines)}; ask for 1 <= start <= end")
+    print(f"# {n}  ({notes[n]['rel']}, lines {a}-{b} of {len(lines)})")
+    print("\n".join(lines[a - 1:b]))
+
+
+def mcp_tools(c):
+    """The server's tools as plain functions returning text; none of them writes a note."""
+    def search(query: str, k: int = 8, keyword: bool = False) -> str:
+        """Notes and PDFs closest in meaning to `query` (keyword=True: TF-IDF word match instead), each with its typed links."""
+        return captured(query_search, c, query, max(1, min(k, 50)), not keyword)
+
+    def get_note_(name: str, start: int = 1, end: int | None = None) -> str:
+        """Full text of one note (or a PDF's extracted text) by name or alias, optionally lines start..end (1-based)."""
+        return captured(get_note, c, name, start, end)
+
+    def node(name: str) -> str:
+        """Every typed link into and out of one note, with inverse names and [inferred] marks on model-judged edges."""
+        return captured(query_node, c, name)
+
+    def path(a: str, b: str) -> str:
+        """Shortest chain of links from note a to note b, skipping hub and index notes."""
+        return captured(query_path, c, a, b)
+    return {"search": search, "get_note": get_note_, "node": node, "path": path}
+
+
+def serve(c):
+    from mcp.server.mcpserver import MCPServer
+    from mcp.types import ToolAnnotations
+    server = MCPServer("weave", instructions="Read-only access to an Obsidian vault and its typed link graph. "
+                       "Start with search, then get_note for text, node for links, path for how two notes connect.")
+    ro = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+    for name, fn in mcp_tools(c).items():
+        server.tool(name=name, annotations=ro)(fn)
+    server.run("stdio")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -959,7 +1049,11 @@ def main():
     qs = q.add_parser("search")
     qs.add_argument("text", nargs="+")
     qs.add_argument("-k", type=int, default=8)
+    sub.add_parser("mcp").add_argument("--vault", default=".")
     a = ap.parse_args()
+    if a.cmd == "mcp":  # launch under `uv run --with "mcp>=2,<3" --with fastembed`; never re-execs
+        serve(mcp_config(a.vault))
+        return
     c = config()
     if a.cmd == "candidates" or getattr(a, "mode", None) == "search":
         need_fastembed(c)
