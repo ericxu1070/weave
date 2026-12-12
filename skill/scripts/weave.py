@@ -974,7 +974,7 @@ def mcp_config(vault):
     if not ROOT.is_dir():
         sys.exit(f"no vault at {ROOT}")
     c = config()
-    named = [x.strip("/") + "/" for x in c["include"] + c["pdfs"]]
+    named = [Path(x).as_posix().strip("/") + "/" for x in c["include"] + c["pdfs"]]
     c["guard"] = [(g + "/", [a for a in named if a.startswith(g + "/")]) for g in GUARDED]
     return c
 
