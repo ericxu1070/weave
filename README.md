@@ -70,7 +70,46 @@ weave.py undo <id>           reverse one link or new node from the ledger
 weave.py stats               links added, kept, undone, removed by hand, per relation
 weave.py graph               export graph.json and graph.html; print hubs and communities
 weave.py query node|path|search   ask the graph
+weave.py mcp [--vault DIR]   serve the queries to any MCP client over stdio (read-only)
 ```
+
+## MCP server
+
+`weave.py mcp` puts the same queries behind the [Model Context Protocol](https://modelcontextprotocol.io), so any agent that speaks MCP can use the vault, not just Claude Code. It runs on stdio and offers four read-only tools:
+
+| Tool | What it returns |
+|---|---|
+| `search(query, k=8, keyword=false)` | notes and PDFs closest in meaning to the text (TF-IDF word match with `keyword=true`, or when embeddings are off), each with its typed links |
+| `get_note(name, start=1, end=null)` | one note's text by name or alias, or a range of its lines; a PDF node gives its extracted text |
+| `node(name)` | every typed link into and out of one note, as `query node` prints it |
+| `path(a, b)` | the shortest chain of links between two notes, as `query path` prints it |
+
+It serves only what `.claude/weave.toml` puts in the graph: the `include` and `pdfs` folders minus `exclude`. Notes are looked up by name, never by path, so a name like `../../etc/passwd` finds nothing. `archive/`, `raw/`, and `.obsidian/` stay hidden unless `include` or `pdfs` names them, and a symlink that leads outside the vault is skipped. The server never writes a note; like `query search`, it may refresh weave's derived cache in `<state>/cache` (embeddings, PDF text).
+
+Launch command (needs [uv](https://docs.astral.sh/uv/); `fastembed` is optional and turns on semantic search):
+
+```bash
+uv run -q --with "mcp>=2,<3" --with fastembed python3 <repo>/skill/scripts/weave.py mcp --vault <vault>
+```
+
+The first search after many notes changed embeds them (a few minutes for a fresh vault, then cached). Register it with each client, using absolute paths:
+
+```bash
+# Claude Code (user scope: every project)
+claude mcp add --scope user weave -- uv run -q --with "mcp>=2,<3" --with fastembed python3 <repo>/skill/scripts/weave.py mcp --vault <vault>
+
+# Codex
+codex mcp add weave -- uv run -q --with "mcp>=2,<3" --with fastembed python3 <repo>/skill/scripts/weave.py mcp --vault <vault>
+```
+
+Cursor reads `~/.cursor/mcp.json`:
+
+```json
+{"mcpServers": {"weave": {"command": "uv", "args": ["run", "-q", "--with", "mcp>=2,<3", "--with", "fastembed", "python3",
+  "<repo>/skill/scripts/weave.py", "mcp", "--vault", "<vault>"]}}}
+```
+
+Web clients (claude.ai, ChatGPT) cannot start a local stdio process; they need a remote server. That is a later option: serve over HTTP on a private network such as Tailscale (the SDK's `streamable-http` transport behind `tailscale serve`, which stays inside your tailnet) and add the URL as a custom connector. It is not built in yet; until then the vault stays on the machines that hold it.
 
 ## Graph-first hook
 
@@ -83,7 +122,7 @@ Agents grep by habit. `skill/scripts/nudge.sh` is a PreToolUse hook that gives t
 
 ## Tests
 
-`python3 -m unittest discover tests` builds a throwaway vault and runs candidates, apply (good and bad quotes), contradiction superseding and its undo, concepts, edge provenance, PDF nodes (when `pdftotext` is installed), the nudge hook, queries, stats, and the graph export.
+`python3 -m unittest discover tests` builds a throwaway vault and runs candidates, apply (good and bad quotes), contradiction superseding and its undo, concepts, edge provenance, PDF nodes (when `pdftotext` is installed), the nudge hook, queries, stats, and the graph export. `tests/test_mcp.py` checks the MCP tools, including that path traversal, guarded folders, and outside symlinks serve nothing; run it under `uv run --with "mcp>=2,<3"` to add a real stdio round trip.
 
 ## Guards
 
