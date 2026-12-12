@@ -144,7 +144,7 @@ def load_notes(c):
     for inc in c["include"]:
         for p in (ROOT / inc).rglob("*.md"):
             rel = p.relative_to(ROOT).as_posix()
-            if any(rel.startswith(x) for x in c["exclude"]) or "/." in "/" + rel or not inside(p):
+            if hidden(c, p):
                 continue
             text = p.read_text(encoding="utf-8", errors="replace")
             fm, body = split_fm(text)
@@ -152,7 +152,7 @@ def load_notes(c):
     for folder in c["pdfs"] if shutil.which("pdftotext") else []:
         for p in sorted((ROOT / folder).rglob("*.pdf")):
             rel = p.relative_to(ROOT).as_posix()
-            if any(rel.startswith(x) for x in c["exclude"]) or "/." in "/" + rel or p.name in notes or not inside(p):
+            if hidden(c, p) or p.name in notes:
                 continue
             text = pdf_text(c, p).read_text(errors="replace")
             if text.strip():  # Obsidian links a PDF by its file name, extension included
@@ -160,9 +160,18 @@ def load_notes(c):
     return notes
 
 
-def inside(p):
-    """False for a symlink that leads out of the vault: its target is not the vault's to read or edit."""
-    return p.resolve().is_relative_to(ROOT.resolve())
+def hidden(c, p):
+    """True for a file outside the graph: excluded, in a dot folder, guarded (MCP), or a symlink to such a file or
+    out of the vault. A symlinked include or pdfs folder is fine: the config named it."""
+    root, real = ROOT.resolve(), p.resolve()
+    rels = {p.relative_to(ROOT).as_posix()}
+    if real.is_relative_to(root):
+        rels.add(real.relative_to(root).as_posix())
+    elif not any(real.is_relative_to((ROOT / x).resolve()) for x in c["include"] + c["pdfs"]):
+        return True
+    return any(any(rel.startswith(x) for x in c["exclude"]) or "/." in "/" + rel
+               or any(rel.startswith(g) and not any(rel.startswith(a) for a in ok) for g, ok in c.get("guard", ()))
+               for rel in rels)
 
 
 def pdf_text(c, p):
@@ -954,7 +963,7 @@ def entities(c):
 
 # ---------- MCP server ----------
 
-GUARDED = ("archive", "raw", ".obsidian")  # never served unless include or pdfs names the folder
+GUARDED = ("archive", "raw", ".obsidian")  # never served unless include or pdfs names the folder (or a subfolder)
 CAPTURE = threading.Lock()
 
 
@@ -962,9 +971,11 @@ def mcp_config(vault):
     """Config for serving `vault`: weave.toml as usual, plus the guarded folders excluded unless the config names them."""
     global ROOT
     ROOT = Path(vault).expanduser().resolve()
+    if not ROOT.is_dir():
+        sys.exit(f"no vault at {ROOT}")
     c = config()
-    named = {Path(x).parts[0] for x in c["include"] + c["pdfs"] if Path(x).parts}
-    c["exclude"] = c["exclude"] + [f"{g}/" for g in GUARDED if g not in named]
+    named = [x.strip("/") + "/" for x in c["include"] + c["pdfs"]]
+    c["guard"] = [(g + "/", [a for a in named if a.startswith(g + "/")]) for g in GUARDED]
     return c
 
 
@@ -984,7 +995,9 @@ def get_note(c, name, start=1, end=None):
     notes = load_notes(c)
     n = resolve(notes, name)
     lines = notes[n]["text"].splitlines()
-    a, b = max(1, start), min(len(lines), end or len(lines))
+    a, b = start, len(lines) if end is None else min(end, len(lines))
+    if lines and not 1 <= a <= b:
+        sys.exit(f"{n} has lines 1-{len(lines)}; ask for 1 <= start <= end")
     print(f"# {n}  ({notes[n]['rel']}, lines {a}-{b} of {len(lines)})")
     print("\n".join(lines[a - 1:b]))
 

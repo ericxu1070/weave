@@ -84,28 +84,28 @@ weave.py mcp [--vault DIR]   serve the queries to any MCP client over stdio (rea
 | `node(name)` | every typed link into and out of one note, as `query node` prints it |
 | `path(a, b)` | the shortest chain of links between two notes, as `query path` prints it |
 
-It serves only what `.claude/weave.toml` puts in the graph: the `include` and `pdfs` folders minus `exclude`. Notes are looked up by name, never by path, so a name like `../../etc/passwd` finds nothing. `archive/`, `raw/`, and `.obsidian/` stay hidden unless `include` or `pdfs` names them, and a symlink that leads outside the vault is skipped. The server never writes a note; like `query search`, it may refresh weave's derived cache in `<state>/cache` (embeddings, PDF text).
+It serves only what `.claude/weave.toml` puts in the graph: the `include` and `pdfs` folders minus `exclude`. Notes are looked up by name, never by path, so a name like `../../etc/passwd` finds nothing. `archive/`, `raw/`, and `.obsidian/` stay hidden unless `include` or `pdfs` names them (naming `raw/papers` opens only that subfolder). A symlink is judged by where it leads: one into a hidden folder or out of the vault is skipped, for every weave command, unless it leads into an `include` or `pdfs` folder that is itself a symlink. The server never writes a note; like `query search`, it may refresh weave's derived cache in `<state>/cache` (embeddings, PDF text).
 
-Launch command (needs [uv](https://docs.astral.sh/uv/); `fastembed` is optional and turns on semantic search):
+Launch command (needs [uv](https://docs.astral.sh/uv/); `--no-project` keeps uv out of the client's working directory; `fastembed` is optional and turns on semantic search):
 
 ```bash
-uv run -q --with "mcp>=2,<3" --with fastembed python3 <repo>/skill/scripts/weave.py mcp --vault <vault>
+uv run -q --no-project --with "mcp>=2,<3" --with fastembed python3 <repo>/skill/scripts/weave.py mcp --vault <vault>
 ```
 
 The first search after many notes changed embeds them (a few minutes for a fresh vault, then cached). Register it with each client, using absolute paths:
 
 ```bash
 # Claude Code (user scope: every project)
-claude mcp add --scope user weave -- uv run -q --with "mcp>=2,<3" --with fastembed python3 <repo>/skill/scripts/weave.py mcp --vault <vault>
+claude mcp add --scope user weave -- uv run -q --no-project --with "mcp>=2,<3" --with fastembed python3 <repo>/skill/scripts/weave.py mcp --vault <vault>
 
 # Codex
-codex mcp add weave -- uv run -q --with "mcp>=2,<3" --with fastembed python3 <repo>/skill/scripts/weave.py mcp --vault <vault>
+codex mcp add weave -- uv run -q --no-project --with "mcp>=2,<3" --with fastembed python3 <repo>/skill/scripts/weave.py mcp --vault <vault>
 ```
 
 Cursor reads `~/.cursor/mcp.json`:
 
 ```json
-{"mcpServers": {"weave": {"command": "uv", "args": ["run", "-q", "--with", "mcp>=2,<3", "--with", "fastembed", "python3",
+{"mcpServers": {"weave": {"command": "uv", "args": ["run", "-q", "--no-project", "--with", "mcp>=2,<3", "--with", "fastembed", "python3",
   "<repo>/skill/scripts/weave.py", "mcp", "--vault", "<vault>"]}}}
 ```
 
