@@ -55,7 +55,7 @@ The bar is the vault's own link rule: a shared method, theorem, dataset, failure
 
    ```json
    [{"kind": "deadline", "name": "Example University PhD Application", "due": "2026-12-01",
-     "state": "open", "applies_to": ["PhD Applications Fall 2027"],
+     "state": "open", "applies_to": ["Applications"],
      "summary": "one line", "quote": "exact text from an evidence file", "source": "memory.md"},
     {"kind": "person", "name": "Full Name", "role": "faculty", "org": "Institution",
      "aliases": ["Short Name"], "applies_to": ["Note"], "summary": "who they are to the user, one line",
