@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Nightly vault link pass, started when dream.service succeeds. Invokes the vault's weave skill.
-# Managed by ~/.config/systemd/user/weave.service (OnSuccess= in dream.service)
+# Nightly vault link pass. Invokes the vault's weave skill.
+# Scheduled by ~/.config/systemd/user/weave.timer (weave.service). To chain it after a dream run instead, drop the timer and add OnSuccess=weave.service to dream.service.
 set -uo pipefail
 
 export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"

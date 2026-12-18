@@ -54,7 +54,7 @@ The bar is the vault's own link rule: a shared method, theorem, dataset, failure
    - a **person** who is faculty, an instructor, a TA, staff, an advisor, a collaborator, a recruiter, or admissions, who matters to an open item, and whose name already appears in a vault note.
 
    ```json
-   [{"kind": "deadline", "name": "Stanford Geophysics PhD Application", "due": "2026-12-01",
+   [{"kind": "deadline", "name": "Example University PhD Application", "due": "2026-12-01",
      "state": "open", "applies_to": ["PhD Applications Fall 2027"],
      "summary": "one line", "quote": "exact text from an evidence file", "source": "memory.md"},
     {"kind": "person", "name": "Full Name", "role": "faculty", "org": "Institution",

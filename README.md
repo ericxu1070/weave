@@ -31,7 +31,7 @@ ln -s ~/Projects/weave/skill .claude/skills/weave
 cp ~/Projects/weave/config.example.toml .claude/weave.toml
 ```
 
-Then `/weave` in Claude Code, or install `examples/weave-run` and `examples/weave.service` to run it nightly. Python 3.11+ standard library only. Embeddings are optional: with [uv](https://docs.astral.sh/uv/) on `PATH`, `candidates` and `query search` re-run themselves under `uv run --with fastembed` and use a small local model (BAAI/bge-small-en-v1.5, about 70 MB, CPU, cached by note hash). Without uv, or with `embed_model = ""`, they fall back to TF-IDF.
+Then `/weave` in Claude Code, or run it nightly: copy `examples/weave-run` to `~/.local/bin/` (executable) and `examples/weave.service` and `examples/weave.timer` to `~/.config/systemd/user/`, then `systemctl --user daemon-reload && systemctl --user enable --now weave.timer`. The timer fires at 03:30 and `weave.service` orders itself after `dream.service`; to run weave right after a dream run instead, skip the timer and add `OnSuccess=weave.service` to `dream.service`. Python 3.11+ standard library only. Embeddings are optional: with [uv](https://docs.astral.sh/uv/) on `PATH`, `candidates` and `query search` re-run themselves under `uv run --with fastembed` and use a small local model (BAAI/bge-small-en-v1.5, about 70 MB, CPU, cached by note hash). Without uv, or with `embed_model = ""`, they fall back to TF-IDF.
 
 ## Query the graph
 

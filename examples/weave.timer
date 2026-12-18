@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly vault link pass (weave)
+
+[Timer]
+OnCalendar=*-*-* 03:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target
